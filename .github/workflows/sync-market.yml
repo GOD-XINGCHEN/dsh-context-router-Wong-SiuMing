@@ -1,0 +1,53 @@
+name: Sync DSH Market
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Apply only if DSH_MARKET_AUTO_SYNC is enabled (unchecked = preview)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dsh-market-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'Wong-SiuMing/dsh-context-router' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Verify archive and sync the pinned market entry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          APPLY: ${{ vars.DSH_MARKET_AUTO_SYNC == 'true' && (github.event_name == 'release' || inputs.apply) }}
+          DSH_MARKET_TOKEN: ${{ vars.DSH_MARKET_AUTO_SYNC == 'true' && (github.event_name == 'release' || inputs.apply) && secrets.DSH_MARKET_TOKEN || '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ -n "$EVENT_TAG" ]]; then args+=(--event-tag "$EVENT_TAG"); fi
+          if [[ "$APPLY" == true && -n "$DSH_MARKET_TOKEN" ]]; then
+            args+=(--apply)
+          elif [[ "$APPLY" == true ]]; then
+            echo "::warning::DSH_MARKET_TOKEN missing. Preview only. No PR will be submitted."
+            echo "Preview only. Configure DSH_MARKET_TOKEN and rerun with apply checked." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Preview only. No writes to the market." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          python3 .github/sync_market.py "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"

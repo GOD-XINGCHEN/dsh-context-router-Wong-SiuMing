@@ -7,6 +7,15 @@
 - npm 自动发布已关闭。发布 GitHub 正式版不会触发 npm 工作流。在 [Actions](https://github.com/Wong-SiuMing/dsh-context-router/actions/workflows/publish-npm.yml) 选择 `main` 分支手动运行，默认仅预演。勾选 `publish` 才会尝试发布最新正式版。工作流会先校验安装包的 SHA-256、包名、版本和仓库地址。
 - 正式发布前需要维护者完成 npm 账号验证和发布授权。首次发布后，为 `dsh-context-router` 配置 [npm 可信发布](https://docs.npmjs.com/trusted-publishers/)，选择 GitHub Actions，所有者填 `Wong-SiuMing`，仓库填 `dsh-context-router`，文件填 `publish-npm.yml`，环境留空，允许 `npm publish`。完成授权后仍需手动触发。
 
+## DSH Market 同步
+
+[市场同步工作流](../.github/workflows/sync-market.yml)与 npm 发布独立。默认只预演。推送代码和创建草稿不会触发同步。发布正式版后，工作流核对最新稳定版、安装包的 SHA-256、包名、仓库、版本和 DSH 清单。预发布版与非最新版本不参与更新。
+
+- 在 [Actions](https://github.com/Wong-SiuMing/dsh-context-router/actions/workflows/sync-market.yml) 选择 `main` 并运行，保持 `apply` 未勾选即可查看预演结果。工作流摘要会给出已有 PR 或待更新的版本。
+- 同版本不重复提交。首次投稿尚未合并时沿用原分支。收录后，更新基于市场当前版本建立的分支，只修改本插件的 `tarball` 地址。已有更新 PR 时沿用该 PR。市场维护者负责审核与合并。遇到关闭、暂缓审核或内容冲突时先检查原申请。
+- 启用写入需另外配置仓库变量 `DSH_MARKET_AUTO_SYNC=true` 和 Actions 密钥 `DSH_MARKET_TOKEN`。令牌需属于投稿账号，并能写入其公开 fork、向上游提交 PR。默认 `GITHUB_TOKEN` 只用于读取。密钥不得写入源码、日志或工作流参数。
+- 启用后，手动补交需勾选 `apply`，正式版发布时自动执行。将变量设为 `false` 即可恢复仅预演。若发布流程未触发工作流，可手动检查最新正式版。
+
 ## GitHub Release 示例（0.14.0）
 
 **DSH Context Router v0.14.0 · 按需加载第三方工具、MCP 和技能**
