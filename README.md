@@ -14,24 +14,38 @@
 
 **版本** 0.15.0 · **适用 DSH** 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1
 
-下载[安装包](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.15.0/dsh-context-router-0.15.0.tgz)，在下载目录执行以下命令，使用独立的 `router-demo` 配置试用。
+### 1. 初始化独立的 Web 配置
+
+**仅在新建配置时执行一次。** 以下命令会替换同名配置。请先确认 `router-demo-fresh` 尚未使用，或把下文所有配置名统一换成另一个新名称。已有 Web 配置请跳过初始化，直接用已有配置名安装。
 
 ```sh
-dsh plugin --profile router-demo add ./dsh-context-router-0.15.0.tgz
-dsh --profile router-demo web
+dsh --profile router-demo-fresh --from-default-profile web --dump-default-config
 ```
 
-开发者也可以从源码安装。使用与 DSH 匹配的 Node.js 版本，从项目根目录执行以下命令。
+### 2. 选择一种安装方式
+
+下载[安装包](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.15.0/dsh-context-router-0.15.0.tgz)，在下载目录执行以下命令。
+
+```sh
+dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.15.0.tgz
+```
+
+或者从源码安装。在项目根目录使用与 DSH 匹配的 Node.js 版本运行以下命令。
 
 ```sh
 npm ci --ignore-scripts
-dsh plugin --profile router-demo add ./
-dsh --profile router-demo web
+dsh plugin --profile router-demo-fresh add ./
+```
+
+### 3. 启动 Web 应用
+
+```sh
+dsh --profile router-demo-fresh
 ```
 
 进入同一配置的会话，发送新问题，打开 **上下文路由 · 按需加载**。在高级观测里可以按名称检索实际声明，查看已调用的工具、缓存读写和耗时。不要将其他注册了 `context_router_expand` 的版本同时启用。
 
-移除插件请在对应配置执行 `dsh plugin --profile router-demo remove dsh-context-router`。
+移除插件请在对应配置执行 `dsh plugin --profile router-demo-fresh remove dsh-context-router`。
 
 ## 三轮对话演示
 
@@ -66,11 +80,11 @@ dsh --profile router-demo web
 
 ### v0.15.0 实测输入
 
-![PTC 每版 11 组测试。v0.14.1 输入 35,023 tokens，初版候选 30,822，正式版 28,644。](docs/benchmark.svg)
+![两轮短任务对照。标准模式输入从 50,492 降至 13,009，PTC 从 96,239 降至 20,351。](docs/benchmark-zh.svg)
 
-**PTC 比 v0.14.1 少用 18.2% 的输入 tokens。** 同一真实模型搭配 48 个模拟业务工具和 20 条技能摘要，三个版本均通过 11 组检查。正式版的模型请求从 21 次降至 19 次。在请求次数相同的一轮查价与导出中，输入减少 **2.1%**。各版缓存读取量不同，不能按这个比例推算费用。
+**同样的任务，标准模式少用 37,483 个输入 Token，PTC 少用 75,888 个。** 全量组关闭插件，按需组启用 v0.15.0。两组使用同一真实模型、48 个模拟工具和 20 条技能摘要，每种模式均通过 10 项检查。
 
-**标准模式**在单独的 5 题测试中，输入从全量加载的 39,526 降至 6,653 tokens，减少 **83.2%**。本次 PTC 优化没有改变标准模式的声明。两组测试的对照基准不同，详见[逐题结果和测试限制](docs/benchmarks.md)。
+每轮测试翻译、查价、追问导出 Excel、提取 PDF 文字和三维建模。统计到生成译文或正确调用目标工具为止，包含缓存读取。长对话和不同工具目录的结果会有差异。[逐题数据、历次版本对照与测试限制](docs/benchmarks.md)
 
 ## 权限与数据
 

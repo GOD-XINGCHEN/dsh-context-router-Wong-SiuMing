@@ -14,24 +14,38 @@ Standard and PTC modes keep DSH permission checks in place. PTC built-ins stay a
 
 Version 0.15.0 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
 
-Download the [release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.15.0/dsh-context-router-0.15.0.tgz) and run these commands from its directory to try it in an isolated profile.
+### 1. Initialize a separate Web profile
+
+**Run this step once, for a new profile only.** The command replaces any profile with the same name. Check that `router-demo-fresh` is unused or choose another new name throughout. If you already have a Web profile, skip initialization and use its name when installing.
 
 ```sh
-dsh plugin --profile router-demo add ./dsh-context-router-0.15.0.tgz
-dsh --profile router-demo web
+dsh --profile router-demo-fresh --from-default-profile web --dump-default-config
 ```
 
-Developers can instead run the following commands from the root of a source checkout.
+### 2. Choose one installation method
+
+Download the [release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.15.0/dsh-context-router-0.15.0.tgz) and run this command in the download directory.
+
+```sh
+dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.15.0.tgz
+```
+
+Alternatively, run these commands from the project root to install from source.
 
 ```sh
 npm ci --ignore-scripts
-dsh plugin --profile router-demo add ./
-dsh --profile router-demo web
+dsh plugin --profile router-demo-fresh add ./
+```
+
+### 3. Start the Web app
+
+```sh
+dsh --profile router-demo-fresh
 ```
 
 Open a conversation in that profile, send a message and select **Context router · On demand**. Expand advanced observations to search declarations, see calls and inspect token counts and timing. Avoid enabling another package that registers `context_router_expand` in the same profile.
 
-To uninstall, run `dsh plugin --profile router-demo remove dsh-context-router`.
+To uninstall, run `dsh plugin --profile router-demo-fresh remove dsh-context-router`.
 
 ## Three-turn demo
 
@@ -64,13 +78,13 @@ Both requests must finish without tool calls. If omitted tools and skills total 
 
 Provider input includes history and cache activity. Estimated savings cover omitted declarations, newly sent skill summaries and optional guidance. Treat this as an estimate of tokens saved, separate from billing. Missing records show a dash.
 
-### PTC input · v0.15.0
+### Input tokens with and without v0.15.0
 
-![PTC input across 11 cases. The previous release used 35,023 tokens, the first candidate 30,822 and v0.15.0 used 28,644.](docs/benchmark.svg)
+![Two runs of five short tasks. Standard input fell from 50,492 to 13,009 tokens. PTC input fell from 96,239 to 20,351.](docs/benchmark-en.svg)
 
-**18.2% less PTC input than v0.14.1** in this test. All three builds passed 11 of 11 checks with one real model, 48 simulated operations and 20 skill summaries. The new release made 19 model requests, down from 21. In the quote and export run with equal request counts, the reduction was **2.1%**. Cache reads varied, so the input difference does not predict billing.
+**Standard used 37,483 fewer input tokens and PTC used 75,888 fewer** with routing enabled. The full-catalog baseline ran with the plugin disabled. Both setups used the same live model, 48 simulated tools and 20 skill summaries. Each passed all ten checks per mode.
 
-**Standard mode** used 6,653 input tokens versus 39,526 with the full catalog in a separate five-task test, a reduction of **83.2%**. The final PTC change left Standard declarations unchanged. The two percentages use different baselines. [Results by task and test limits](docs/benchmarks.md)
+Each run covered translation, a stock quote, a follow-up Excel export, PDF extraction and 3D modeling. Input includes cache reads up to the translation or first correct business call. Results vary with longer conversations and different catalogs. [Task breakdown, earlier releases and limits](docs/benchmarks.md)
 
 ## Data and permissions
 

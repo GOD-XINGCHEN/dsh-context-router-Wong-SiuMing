@@ -22,6 +22,23 @@ The offline integration suite uses installed DSH modules, in-memory sessions and
 - 覆盖外部消息翻译、翻译后导出表格、查股价后发邮件和只点名一个 MCP 工具。连续追问会检查保留的能力，切换任务时检查是否混入上轮工具。模型能看见工具，并不保证它会选对操作或参数。
 - The PTC checks verify that fixed declarations stay available and identical optional schemas can share types. Stable prefixes can help cache reuse. The provider determines actual cache hits.
 
+## v0.15.0 · 全量与按需加载 / Full catalog vs. on demand
+
+相同的真实模型、DSH 0.3.0-rc.5、48 个模拟业务工具和 20 条技能摘要。关闭插件时保留全量，开启时使用 v0.15.0 正式版。每种模式各运行两轮，每轮 5 项任务，第二轮交换先后顺序。查价与导出共用上下文，其他任务独立开始。统计至生成译文或目标业务工具收到正确输入，包含技能读取和缓存读取。每组均完成 10/10 项检查，累计有 14 次模型用量回执。3 次未返回用量的网络重试未计入。未执行真实文件操作或三维建模。
+
+| 两轮输入合计 / Input over two runs | 标准全量 / Standard full | 标准按需 / Routed | PTC 全量 / Full | PTC 按需 / Routed |
+| --- | ---: | ---: | ---: | ---: |
+| 翻译 / Translation | 7,182 | 934 | 10,862 | 2,318 |
+| 查价 / Quote | 14,418 | 2,898 | 21,819 | 5,584 |
+| 追问导出 / Excel follow-up | 14,552 | 6,333 | 41,858 | 6,917 |
+| PDF 提取 / Extraction | 7,162 | 1,374 | 10,842 | 2,686 |
+| 建模 / 3D modeling | 7,178 | 1,470 | 10,858 | 2,846 |
+| **合计 / Total** | **50,492** | **13,009** | **96,239** | **20,351** |
+
+两轮标准模式分别为 25,246 → 7,409 和 25,246 → 5,600。PTC 分别为 47,423 → 10,176 和 48,816 → 10,175。按两轮总量计算，标准减少 74.2%，PTC 减少 78.9%。保留了导出时的高用量回执。这里统计输入，未测量完整长对话的节省比例。
+
+With the same live model, DSH 0.3.0-rc.5, 48 simulated operations and 20 skill summaries, we compared the full catalog with the v0.15.0 release. Each arm ran five tasks twice in opposite order and passed all ten checks, with 14 metered requests. We counted reported input through the translation or first correct business call, including skill reads and cached input. The export followed the quote in context. Other tasks started fresh. Three unmetered network retries were excluded. High usage during exports remained in the totals. These short tasks do not measure long conversations or end-to-end file creation.
+
 ## v0.15.0 · PTC 正式版对照 / Release comparison
 
 ![PTC input across 11 cases for each build](benchmark.svg)
