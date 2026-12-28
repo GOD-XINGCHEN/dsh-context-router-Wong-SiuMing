@@ -2,6 +2,33 @@
 
 [中文首页](../README.md) · [English](../README.en.md)
 
+## v0.16.3 · 长对话 / Long conversations
+
+每个版本、每种模式独立运行四段 28 轮对话，覆盖资料更正、跨领域查询、表格导出和交付。第 25–27 轮只回顾对话，其中两组改用不同措辞，第 28 轮重新查询天气。DSH 0.3.0-rc.5，真实 DeepSeek Flash，48 个模拟业务工具与 20 项模拟技能。没有访问真实业务账号或交付实际文件。
+
+Four independent 28-turn conversations per mode and build. Each included corrections, cross-domain lookups, simulated exports and handoffs, then three history-only questions and one fresh weather lookup. Two conversations used alternative phrasing for recall. The model and usage receipts were real. All 48 business tools and 20 skills were simulated.
+
+| 模式 / Mode | 路由 / Build | 通过 / Passed | 输入 / Input | 缓存命中 / Hit rate | 未命中 / Uncached | 请求 / Requests |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Standard | 全量 / Full | 110/112 | 1,882,198 | 96.55% | 64,982 | 200 |
+| Standard | 0.16.2 | 112/112 | 974,646 | 75.44% | 239,414 | 204 |
+| Standard | RC5 | 112/112 | 939,018 | 75.12% | 233,610 | 201 |
+| Standard | RC7 | 112/112 | 907,451 | 78.86% | 191,803 | 201 |
+| Standard | **0.16.3 (RC9)** | **112/112** | **893,429** | **82.57%** | **155,765** | **200** |
+| PTC | 全量 / Full | 111/112 | 1,780,626 | 96.45% | 63,250 | 195 |
+| PTC | 0.16.2 | 112/112 | 1,663,675 | 95.33% | 77,627 | 194 |
+| PTC | RC5 | 112/112 | 1,335,400 | 95.42% | 61,160 | 200 |
+| PTC | RC7 | 112/112 | 1,209,661 | 95.30% | 56,893 | 180 |
+| PTC | **0.16.3 (RC9)** | **112/112** | **1,216,983** | **95.31%** | **57,047** | **180** |
+
+- 第一批交替测试全量、0.16.2、RC5、RC7 和 RC8。第二批同题交替测试 RC7 和 RC9。表中 RC7 与 RC9 取第二批，其他三行取第一批。实测为发布前 RC9 的路由逻辑，开源包另做离线验收，不带本机校准样本。
+- The first batch rotated Full, 0.16.2, RC5, RC7 and RC8. The second paired RC7 and RC9 on the same tasks. RC7 and RC9 in this table come from batch two. Other rows come from batch one. The release uses the tested RC9 routing logic. The public package was checked offline and contains no private calibration samples.
+- 标准模式相对 RC7 的缓存命中率极差从 8.37 缩至 0.47 个百分点。收益集中在明确只凭前文回答的连续追问，前 24 轮未命中输入合计仅相差 38 个 Token。全量声明固定，更容易命中缓存。输入总量、未命中量和实际费用应分开看。
+- The spread in Standard cache hit rates narrowed from 8.37 to 0.47 percentage points versus RC7. Most of the gain came from history-only turns. Across the first 24 turns the difference in uncached input was just 38 tokens. A static full catalog can have a higher hit rate and fewer uncached tokens. Total input savings are not cost savings.
+- 与同期 RC7 相比，标准模式总耗时从 156.55 秒降至 148.73 秒，PTC 从 143.41 秒增至 146.20 秒。PTC 沿用同一路由逻辑，输入多 0.61%。两种模式在 RC9 下各完成 68 次指定操作、20 次首次完整技能呈现，均未重读技能。仅凭这些样本不能保证其他模型、工具目录或语言的表现。
+- Against RC7 in the same batch, cumulative Standard time fell from 156.55 to 148.73 seconds. PTC rose from 143.41 to 146.20 seconds with 0.61% more input under the same PTC routing logic. Each RC9 mode completed 68 required operations and presented 20 first-use skills in full without rereading. Results vary by model, language and catalog.
+- 离线验证 / Offline checks · 131 public tests, 84 labeled routing tasks, all 273 required capabilities retained, six full fallbacks. Both host modes checked on DSH 0.3.0-rc.5. Earlier versions and shorter tasks below use different protocols.
+
 ## 0.15.0 · Release checks
 
 | Host | Runtime | Standard | PTC |

@@ -134,19 +134,46 @@ export function reduce(s,event) {
 
 // Desktop telemetry reads the pinned request, never the legacy candidate score.
 export function reduceRuntime(s,event) {
+  const d=event.data
+  if(event.type==="step/start") {
+    const next=reduce(s,event)
+    if(next.turn===s.turn && s.turnStats) return next
+    return {...next,turnStats:{lastStep:null,steps:0,skipped:0,input:0,read:0,output:0,retries:0}}
+  }
   if(event.type!=="step/end") return reduce(s,event)
-  const t=s.totals
+  const t=s.totals, prev=s.turnStats
+  if(!prev || s.step==null || (prev.lastStep!=null && s.step<=prev.lastStep) ||
+      (d?.turn!=null && d.turn!==s.turn) || (d?.step!=null && d.step!==s.step)) return s
+  const turnStats={...prev,lastStep:s.step,retries:prev.retries+s.retries}
   if(!s.confirmed || s.conflict || s.interrupted || s.fault || s.input==null)
-    return {...s,pending:[],totals:{...t,skipped:t.skipped+1}}
-  return {...s,pending:[],totals:{...t,evaluated:t.evaluated+1,
-    inputTokens:(t.inputTokens??0)+s.input+(s.cache??0)+(s.cacheWrite??0),
-    readTokens:s.cache==null ? t.readTokens??null : (t.readTokens??0)+s.cache}}
+    return {...s,pending:[],turnStats:{...turnStats,skipped:prev.skipped+1},totals:{...t,skipped:t.skipped+1}}
+  const input=s.input+(s.cache??0)+(s.cacheWrite??0)
+  // DSH reports cache reads and writes separately from ordinary input.
+  // A missing counter is not evidence for a zero hit rate.
+  turnStats.steps++
+  turnStats.input+=input
+  turnStats.read=s.cache==null || prev.read==null ? null : prev.read+s.cache
+  turnStats.output=s.output==null || prev.output==null ? null : prev.output+s.output
+  return {...s,pending:[],turnStats,totals:{...t,evaluated:t.evaluated+1,
+    inputTokens:(t.inputTokens??0)+input,
+    readTokens:s.cache==null || t.readTokens===null ? null : (t.readTokens??0)+s.cache}}
 }
 
 const validBasis=b=>(b?.mode==="native" || b?.mode==="ptc") && number(b.tools)!=null && number(b.skills)!=null
 // Only compare similarly sized declarations. Zero must match zero, so a
 // repeated step never borrows the cost of publishing a new skill catalog.
 const nearby=(a,b)=>Math.min(a,b)>=0.7*Math.max(a,b)
+// For a full five-pair window, a single distant tail can make a stable
+// calibration oscillate. Require both a Tukey outlier and four agreeing
+// ratios. Never trim a split population or an explicit user calibration.
+function recentRates(pairs) {
+  const x=pairs.slice(-5).sort((a,b)=>a-b)
+  if(x.length!==5) return x
+  const [lo,q1,,q3,hi]=x, fence=1.5*(q3-q1)
+  if(hi>q1*1.2 && hi>q3+fence && q3<=lo*1.2) return x.slice(0,4)
+  if(q3>lo*1.2 && lo<q1-fence && hi<=q1*1.2) return x.slice(1)
+  return x
+}
 function estimateView(s,mode,observations,auto) {
   const r=s.routing
   if(!r) return {routing:null}
@@ -159,9 +186,11 @@ function estimateView(s,mode,observations,auto) {
   const sample=observations.find(x=>x.provider===s.route.provider && x.model===s.route.model)
   const matching=rows=>rows.filter(([removed,mcp,tools,skills])=>
     nearby(r.removed,removed) && nearby(r.mcp,mcp) && nearby(b.tools,tools) && nearby(b.skills,skills)
-  ).map(([,,tools,skills,saved])=>saved/(tools+skills)).sort((a,b)=>a-b)
+  ).map(([,,tools,skills,saved])=>saved/(tools+skills))
   const manual=matching(sample?.[mode]??[])
-  const rates=manual.length?manual:matching(auto?.samples(s.route,mode)??[])
+  // Explicit matches take priority over samples learned on this installation.
+  const recent=manual.length ? [] : recentRates(matching(auto?.samples(s.route,mode)??[]))
+  const rates=manual.length ? manual.sort((a,b)=>a-b) : recent
   if(!rates.length) return fallback
   // Leave optional instruction text at the host estimate. Never scale history,
   // cache, usage counters or a previously calibrated view.
@@ -170,7 +199,7 @@ function estimateView(s,mode,observations,auto) {
   const n=rates.length, median=(rates[(n-1)>>1]+rates[n>>1])/2
   const spread=rates[n-1]>rates[0]*1.2
   const calibration={samples:n,confidence:n>=2 && !spread && extra<=base/10?"medium":"low"}
-  if(!manual.length) calibration.source="auto"
+  if(rates===recent) calibration.source="auto"
   if(spread) {calibration.lower=project(rates[0]);calibration.upper=project(rates[n-1])}
   return {routing:{...r,estimatedSaved:project(median)},calibration}
 }
@@ -182,7 +211,7 @@ export function runtimeView(s,observations=[],auto=null) {
   const skills=tools.some(t=>t.name==="skill")?s.skills:[]
   const used=new Set(s.actual)
   const items=[...tools,...skills].map(x=>({...x,used:used.has(x.kind+":"+x.name)}))
-  return {...estimateView(s,mode,observations,auto),skillTotal:s.skillTotal,provider:s.route?.provider??null,model:s.route?.model??null,
+  return {...estimateView(s,mode,observations,auto),turnStats:s.turnStats,skillTotal:s.skillTotal,provider:s.route?.provider??null,model:s.route?.model??null,
     window:s.conflict||s.fault?null:s.window,mode,tools:ptc&&!s.sdk?null:tools.length,skills:skills.length,items,
     untracked:used.has("unknown"),lastMiss:null,totals:s.totals,confirmed:s.confirmed&&!s.conflict,
     routeState:s.interrupted?"interrupted":s.conflict?"conflict":s.confirmed?"confirmed":s.carried?"carried":"pending",

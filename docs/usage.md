@@ -20,6 +20,18 @@ Naming a single registered MCP binding keeps that binding and recognized lifecyc
 
 The router uses visible user turns to resolve references such as “two turns ago”. It can defer a companion guide with the same task summary as its primary skill. Identical summaries can hide different instructions, so explicitly naming the guide restores it. PTC hints for supported optional format fields leave validation unchanged.
 
+## v0.16.3 · 回顾和按需加载 / Recall and skill loading
+
+- 标准模式可识别“只凭聊天记录，邮件里提到的报名人数是多少？”等回顾问题。明确只需复述已给定信息时，不为这一步额外扩展工具。下一轮若要核实新信息，请直接说明要查的来源。
+- PTC 在目标明确的单项读取或只需回复文件名的导出中，可经 DSH 当前可见的本地技能目录加载唯一匹配的新增技能。模型可调用与用户可调用标志均需开启。内容不完整、描述变化、远程来源、超过 6,000 个字符或读取失败时保留常规技能调用。技能正文会进入模型上下文，启用前应核实来源。
+- 面板的本轮输入为已有用量回执的各步之和。缓存命中率按读缓存量除以输入总量计算，未命中含缓存写入。缺少缓存明细时不推断命中率。
+
+Standard can reuse a stable declaration set for explicit history-only questions. A request to restate supplied details blocks unnecessary expansion for that turn. A fresh request is evaluated again. Some recall patterns currently cover Chinese phrasing only.
+
+In PTC, a clear single read or a filename-only export can load one newly matched local skill from the current DSH catalog. Both invocation flags must allow it. An incomplete catalog, a description mismatch, a remote source, content over 6,000 characters or a failed read leaves normal skill loading available. Only enable trusted skills. Their instructions can enter model context and session history.
+
+The panel totals completed steps with usage receipts. Cache hits are cache reads divided by total input. Misses include cache writes. Missing cache details are not inferred.
+
 ## 补充能力 · Recovery
 
 If a tool is missing, ask for it by its registered name. The model can call `context_router_expand` with one of these argument objects. The next step receives the selected capability if the host allows it. The call itself does not execute the target.

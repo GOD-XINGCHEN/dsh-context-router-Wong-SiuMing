@@ -1,4 +1,4 @@
-"""Update only this plugin's pinned DSH Market archive. Preview by default."""
+"""Migrate the DSH Market entry to the verified latest-release download. Preview by default."""
 import argparse
 import base64
 import hashlib
@@ -20,6 +20,7 @@ FORK = f"{OWNER}/awesome-dsh-plugin"
 ENTRY = f"data/plugins/{OWNER}__{NAME}.yml"
 HOME = f"https://github.com/{PROJECT}"
 INITIAL = "add-dsh-context-router"
+TRACKING = f"{HOME}/releases/latest/download/{NAME}.tgz"
 
 
 def require(ok, message):
@@ -91,7 +92,13 @@ def verify_release(release):
         pkg = json.load(package.extractfile(manifest))
     require(pkg["name"] == NAME and pkg["version"] == tag[1:] and pkg["dsh"]["bundle"]
             and pkg["repository"]["url"] == f"git+{HOME}.git", "Wrong DSH package")
-    print(f"Verified {filename} ({digest})")
+    alias = NAME + ".tgz"
+    require(alias in assets, "Missing fixed-name release asset")
+    require(assets[alias]["browser_download_url"] == f"{HOME}/releases/download/{tag}/{alias}",
+            "Unexpected fixed-name archive URL")
+    require(hashlib.sha256(read(urllib.request.Request(TRACKING), timeout=60)).hexdigest() == digest,
+            "Latest release download does not match the verified archive")
+    print(f"Verified {filename} and {alias} ({digest})")
 
 
 def entry(repo, ref):
@@ -104,7 +111,9 @@ def parse_entry(file):
     require(f"url: {HOME}" in lines and f"name: {PROJECT}" in lines,
             "Market entry identity changed")
     urls = [line for line in lines if line.startswith("tarball:")]
-    require(len(urls) == 1, "Expected one pinned archive")
+    require(len(urls) == 1, "Expected one archive")
+    if urls[0] == "tarball: " + TRACKING:
+        return "latest", text
     tag = urls[0].split("/")[-2] if "/" in urls[0] else ""
     require(urls[0] == "tarball: " + archive(tag), "Unexpected market archive")
     return tag, text
@@ -124,7 +133,10 @@ def sync(write=False, event_tag=None):
     listed = entry(UPSTREAM, base)
     if listed:
         current, _ = parse_entry(listed)
-        if version(current) >= version(tag):
+        if current == "latest":
+            print(f"Market follows the latest release ({tag}). No PR needed.")
+            return
+        if version(current) > version(tag):
             print(f"Market already lists {current}.")
             return
         # Stable until merge, even if more than one release arrives.
@@ -153,11 +165,11 @@ def sync(write=False, event_tag=None):
         source = entry(FORK, head)
     require(source, "Missing entry on submission branch")
     old, text = parse_entry(source)
-    require(version(old) <= version(tag), "Refusing to downgrade the submission")
-    if pr and old == tag:
+    require(old == "latest" or version(old) <= version(tag), "Refusing to downgrade the submission")
+    if pr and old == "latest":
         print(f"Already submitted {tag}: {pr['html_url']}")
         return
-    updating = old != tag
+    updating = old != "latest"
     if pr:
         require(not pr["draft"] and not any(x["name"].startswith("held:") for x in pr["labels"]),
                 "Submission requires manual review")
@@ -171,15 +183,16 @@ def sync(write=False, event_tag=None):
     if not ref:
         api(fork + "/git/refs", "POST", {"ref": f"refs/heads/{branch}", "sha": base})
     if updating:
-        changed = text.replace("tarball: " + archive(old), "tarball: " + archive(tag), 1)
+        changed = text.replace("tarball: " + archive(old), "tarball: " + TRACKING, 1)
         api(f"{fork}/contents/{ENTRY}", "PUT", {
-            "branch": branch, "sha": source["sha"], "message": f"Update {NAME} to {tag}",
+            "branch": branch, "sha": source["sha"], "message": f"Track the latest {NAME} release",
             "content": base64.b64encode(changed.encode()).decode()})
     if not pr:
         pr = api(root + "/pulls", "POST", {
             "head": f"{OWNER}:{branch}", "base": "main",
             "title": f"Update {PROJECT} release archive",
-            "body": f"Update only the pinned installation package for [{PROJECT}]({HOME}/releases)."})
+            "body": f"Use the fixed-name [release archive]({TRACKING}) for [{PROJECT}]({HOME}/releases). " +
+                    f"Verified identical to the versioned {tag} package. Only the tarball URL changes."})
     print(pr["html_url"])
 
 

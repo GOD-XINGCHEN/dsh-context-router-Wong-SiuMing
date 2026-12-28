@@ -46,12 +46,12 @@ export function indexItems(rows, kind) {
 }
 
 // DSH TypeScript SDK: match only top-level members and require identical key sets.
-function members(text, type) {
-  const open = "interface " + type + " {"
+function members(text, type, parent) {
+  const open = "interface " + type + (parent ? " extends "+parent : "") + " {"
   const start = text.indexOf(open)
-  if (start < 0) throw Error("unknown SDK")
+  if (start < 0 || start !== text.lastIndexOf(open)) throw Error("unknown SDK")
   const body = text.slice(start + open.length)
-  if (body.startsWith("}")) return []
+  if (body.startsWith("}") || parent && body.startsWith("\n\n}")) return []
   const stop = body.indexOf("\n}")
   if (stop < 0) throw Error("incomplete SDK")
   const rows = []; let doc = "", cost = 0, current
@@ -92,10 +92,17 @@ function signatureIndex(text) {
 export function sdkIndex(text) {
   if (!text) return null
   try {
-    if(!text.includes("interface ToolArgsMap {") && text.includes("Program-only SDK bindings:")) return signatureIndex(text)
-    const args = members(text,"ToolArgsMap"), out = members(text,"ToolOutputMap")
+    // Use the current manifest only. A missing or malformed map must not
+    // silently reintroduce bindings from an earlier PTC step.
+    const manifest=/^Program-only SDK bindings:\n\n```ts\n\/\/ Fixed bindings: ([\w$]+(?: [\w$]+)*)\n/.exec(text)
+    if(!manifest && !text.includes("interface ToolArgsMap {") && text.includes("Program-only SDK bindings:")) return signatureIndex(text)
+    if(manifest && (!text.endsWith("\n```") || text.includes("interface ToolArgsMap {") ||
+        text.includes("interface ToolOutputMap {") || text.indexOf("// Fixed bindings:")!==text.lastIndexOf("// Fixed bindings:"))) return null
+    const fixed=manifest ? manifest[1].split(" ").map(name=>({name,chars:name.length+1})) : []
+    const args=members(text,"ToolArgsMap",manifest && "RouterFixedArgs")
+    const out=members(text,"ToolOutputMap",manifest && "RouterFixedResults")
     if (args.length !== out.length || args.some((row,i)=>row.name !== out[i].name)) return null
-    return indexItems(args.map((r,i)=>({...r, chars:r.chars+out[i].chars})),"sdk")
+    return indexItems(fixed.concat(args.map((r,i)=>({...r, chars:r.chars+out[i].chars}))),"sdk")
   } catch { return null }
 }
 

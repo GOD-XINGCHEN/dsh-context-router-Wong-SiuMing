@@ -8,6 +8,20 @@ const win = context("p1","any-v99",32768)
 const selected = v=>v.items.filter(x=>x.selected).map(x=>x.name)
 const ptc = header("p2","custom:本机",["run_code"])
 const end = event("step/end",{})
+test("PTC inherited fixed types require an exact current manifest and matching maps",()=>{
+  const sdk=[
+    "Program-only SDK bindings:","","```ts","// Fixed bindings: skill present",
+    "interface ToolArgsMap extends RouterFixedArgs {","  search: string;","}","",
+    "interface ToolOutputMap extends RouterFixedResults {","  search: number;","}","```"
+  ].join("\n")
+  assert.deepEqual(sdkIndex(sdk).map(t=>t.name),["skill","present","search"])
+  assert.deepEqual(sdkIndex(sdk.replace(/^  search: .+;$/gm,"")).map(t=>t.name),["skill","present"])
+  for(const malformed of [
+    sdk.replace("skill present","skill skill"), sdk.replace("skill present","skill search"),
+    sdk.replace("search: number","other: number"), sdk.replace("RouterFixedArgs","RouterFixedResults"),
+    sdk.replace("// Fixed bindings: skill present\n",""),sdk.slice(0,-3)
+  ]) assert.equal(sdkIndex(malformed),null)
+})
 test("PTC signature blocks validate the heading and never parse prose as bindings",()=>{
   const preamble="Program-only SDK bindings:\n\n```ts\ndeclare class ToolCallError extends Error {}\n```"
   const entry="\n\nAvailable `run_code` tool `notes-search`:\n\nAlso see tools.fake.\n```ts\ntools[\"notes-search\"]: (args: {}) => Promise<string>\n```"

@@ -1,6 +1,7 @@
 const ALWAYS_KEEP = new Set(["find-skills","dsh-doc"])
 
 const INTENTS = [
+  {id:"weather",cues:["天气","气温","weather"],terms:["天气","气温","weather","weather forecast"]},
   {id:"mail",cues:["邮件","邮箱","收件箱","发信","email","e-mail","inbox"],terms:["email","mail","gmail","outlook","inbox","邮件","邮箱","收件箱"]},
   {id:"notes",cues:["思源","笔记","知识库","siyuan","weknora"],terms:["思源","笔记","知识库","siyuan","weknora","knowledge base"]},
   {id:"code",cues:["写代码","源代码","源码","调试","编程","脚本","python","javascript","typescript","react","debug"],terms:["review-agent","openai-docs","claude-api","development","code","developer","programming","frontend","webapp","coding","编程","开发","代码","python","api"]},
@@ -22,10 +23,13 @@ const MULTI_INTENT = /(?:同时|以及|并且|另外|再(?:做|帮|生成|处理
 const UNSAFE_TEXT = /(?:https?:\/\/|\bwww\.|[A-Za-z]:[\\/]|(?:^|\s)\/(?:[\w.-]+\/)+|```)/i
 
 export function hasCue(text, cue) {
-  if (/^[a-z0-9][a-z0-9 +._-]*$/i.test(cue)) {
-    return new RegExp(`(?:^|[^a-z0-9])${cue.replace(/[.*+?^${}()|[\]\\]/g,"\\$&")}(?:$|[^a-z0-9])`,"i").test(text)
+  if (!/^[a-z0-9][a-z0-9 +._-]*$/i.test(cue)) return text.includes(cue)
+  // Most registered names are absent. Avoid compiling a regex per entry.
+  const haystack=text.toLowerCase(), needle=cue.toLowerCase()
+  for(let i=haystack.indexOf(needle);i>=0;i=haystack.indexOf(needle,i+1)) {
+    if(!/[a-z0-9]/.test(haystack[i-1]??"") && !/[a-z0-9]/.test(haystack[i+needle.length]??"")) return true
   }
-  return text.includes(cue)
+  return false
 }
 
 function textOfUser(messages) {
@@ -40,7 +44,7 @@ function textOfUser(messages) {
 }
 
 // Classify the instruction separately from a short, delimited translation payload.
-const inlineTranslation=/^(?:请(?:帮我)?|帮我)?(?:把|将)(.{1,180}?)(?:翻译|翻|译)\s*(?:成|为)\s*(?:中文|英文|英语|汉语|日语|日文|法语|法文|德语|韩语|西班牙语)(?:[\s，,。；;]*只(?:需要|需|要)?(?:回复|返回|输出|给出|给我)(?:译文|翻译结果))?[。！!.？?]*$/u
+const inlineTranslation=/^(?:请(?:帮我)?|帮我)?(?:把|将)(.{1,180}?)(?:翻译|翻|译)\s*(?:成|为)\s*(?:中文|英文|英语|汉语|日语|日文|法语|法文|德语|韩语|西班牙语)(?:[\s，,。；;]*只(?:需要|需|要)?(?:回复|返回|输出|给出|给我)?(?:译文|翻译结果))?[。！!.？?]*$/u
 const translationPrefix=/^(?:(?:请|帮我)?(?:把下面这句话翻译成|翻译成|翻译为|翻译一下|翻译)(?:中文|英文|英语|汉语|日语|法语)?|translate(?: into [a-z]+)?)[：:]\s*(?=\S.{0,300}$)/iu
 // Text inside quotes is data. A separate instruction after it can need tools.
 const quotedText=/“[^”]*”|「[^」]*」|"[^"]*"|'[^']*'/gu
@@ -52,6 +56,8 @@ function wantsFull(q) {
 // Action cues are for interpreting requests only. They do not expand the
 // directory's keyword index (e.g. "test" in a tool description is not a task).
 const actions = {
+  notes:/\b(?:search|find in)\b.{0,32}\bnotes\s+for\b/,
+  mail:/\b(?:search|find in)\b(?:.{0,32}\bmailbox\s+for|\s+(?:(?:my|the)\s+)?mail)\b/,
   image:/参考图|主图|图板|换背景|抠图|\b(?:photos|photoshoot|poster|swap the background)\b/,
   "three-d":/\b(?:mesh|fillet|stl|parametric model|step file)\b/,
   schedule:/任务板|\b(?:task board|reminder)\b/,
@@ -93,12 +99,99 @@ function sameTaskClause(s,ids,index) {
     /^(?:看看|确认|检查)(?:具体|它|这个|是否|有没)/.test(part) ||
     /^(?:any |the )?(?:uncertaint(?:y|ies)|limitations?|assumptions?|exceptions?|caveats?)[.!?]?$/.test(part)
 }
+// Only mask a literal with an explicit role and a destination outside the
+// quotes. The original message, including its payload, is never rewritten.
+function routingInstruction(q) {
+  if(!/[“「"']/.test(q)) return q
+  return q.replace(quotedText,(literal,i)=>{
+    if(/[“”「」"'\n]/.test(literal.slice(1,-1)) || /[$@]|mcp__|技能|插件|\b(?:tool|skill|plugin)s?\b/i.test(literal)) return literal
+    const left=q.slice(0,i), right=q.slice(i+literal.length)
+    const scope=left.split(/[。！？；;，,\n]/).pop()
+    const search=/(?:思源|笔记|知识库|邮箱|邮件|收件箱).{0,18}(?:搜索|查找|检索|搜一下|搜|找出)(?:关键词|(?:主题|标题)(?:为|是|叫))?[：:\s]*$|\b(?:search|find in)\b.{0,32}\b(?:inbox|mailbox|mail|email|notes|siyuan)\s+for\s*$/u
+    if(search.test(scope) && !/^\s*(?:里|中|内|的(?:文件|数据|表格|文档)|\b(?:in|from)\b)/u.test(right)) return " "
+    if(/(?:标题|列名|表头|标签|文件名)(?:为|是|设为|写成|改成|改为|叫)[：:\s]*$|\b(?:exact headline|column name|title|label|filename)\s*(?:is|=|:)?\s*$/u.test(left)
+        && /海报|幻灯片|文档|表格|笔记|\b(?:poster|slides?|document|excel|xlsx|spreadsheet|notes)\b/u.test(left)) return " "
+    if(/(?:把|将)\s*$/.test(left) && /^\s*(?:写入|填入|填到|写到)\s*(?:excel|xlsx|表格|电子表格|思源笔记)/u.test(right)) return " "
+    return literal
+  })
+}
+// Restrict this fast path to text-only responses. Check the whole request
+// before accepting a short closing instruction or a reference to past values.
+function localAnswer(q) {
+  if(q.length>240) return false
+  let body=q.replace(/^(?:不用|无需|不必)再查[，,]\s*/,"")
+  // Restating a supplied event location is distinct from making a booking.
+  // Only disambiguate a bare venue clause in a completed statement. Keep
+  // requests to reserve, verify availability or consult a calendar open.
+  if(/有(?:个|一场|一次|一个)[^。！？]{1,100}。请?用一句话(?:确认|复述|概括)[^。！？]{0,22}(?:地点|场地|地址)[。！!]?$/u.test(body) &&
+     !/帮|代订|订好|订下|预约|能否|是否|可用|空闲|空余|核实|核对|执行|办理|落实|房态|下单|替我|给我|请预|需要|还没|尚未|待定|打算|准备|计划|[?？]/.test(body)) {
+    body=body.replace(/([，,])预定(?=(?:在|于)?[\p{Script=Han}]{1,8}(?:楼|厅|馆|区|室)\s*\d{1,5}(?:室|号)?[，,。])/u,"$1")
+  }
+  // A closing recap of earlier facts is a writing task. The same source
+  // and action checks below still apply to the entire request.
+  const recap=/^(?:最后|根据前文|根据上文|基于前文|就以上内容|结合刚才的内容)[，,]?(?:请)?(?:给我|写|拟|整理成|帮我写|帮我整理)(?:一条|一段|一份|一则)?(?:交接信息|交接摘要|交接说明|总结|小结|回顾)[，,](?:包含|包括|列出|写明|涵盖)[^。！？；;]{1,100}[。！!]?$/u.test(body) &&
+    !/发|转交|转达|交付|送|分享至|保存|导出|推给|递交|打开|下载|补充|新增|安排|最新|实时|另查|核实|验证|确认一下|通知|提醒|改成|并|然后|接着/.test(body)
+  if((!recap && !/(?:一句话|写一|拟一|仅用对话|只用对话|清单|合计|总共|一共|算一下|计算|还剩)/.test(body)) ||
+    /以后(?!提到)|今后(?!提到)|下次|往后|记住|记下|记忆|查|搜|联网|识别|扫码|预定|订票|订酒店|闹钟|签名|转账|打印|删除|推送|发出|转给|分享给|联系|提醒|拨打|帮我订|访问|帮我发|转发|群发|发布|发给|发到|寄给|通知大家|提交|上传|创建|更新(?!后)|修改|执行|安排|预订|下单|添加|同步|操作|检索|读取|获取|调用|使用|生成|制作|画|另存|再做|新建|顺便|另外|以及|并且|同时|工具|技能|插件|软件|接入|接口|全量|[$@_]|[a-z]{2,}|\.[a-z]/i.test(body) ||
+    externalSource.test(body.replace(/刚才|之前|上面|上述|上一轮/g,"")) || domainsOf(body).size) return false
+  if(recap) return true
+  if(/(?:不超过|最多|限)\s*\d+\s*字.{0,24}清单(?:[。！!，,]|$)/u.test(body)) return true
+  if(/(?:仅用|只用)对话(?:里|中)的(?:信息|内容)[。！!]?$/u.test(body)) return true
+  if(/(?:用|只要)一句话(?:确认|复述|概括|总结)[^，,。？！]{0,36}[。！!]?$/u.test(body) && body.length>24) return true
+  // An audience in a writing prompt is not a delivery instruction.
+  if(/(?:写|拟)一[份条段封则](?:给(?:同事|同学|家长|老师|客户|朋友|团队|组员|大家|员工|成员)的)?(?:群)?(?:通知|文案|短句|邀请函)(?:[，,](?:带上|提到|写明|包括|注明|包含)[^，,。！？]{1,50})?[。！!]?$/u.test(body)) return true
+  return /(?:[这那](?:些|几|[一二两三四五六七八九十0-9]+)(?:笔|项|个|场|组|人|天|份|条|次|种|数)|以上|前面|上述|上面|刚才|之前|上一轮)/.test(body) &&
+    /(?:合计|总共|一共|还剩).{0,10}(?:多少|几|多长)|(?:计算|算一下).{0,12}(?:差额|总和|涨幅|降幅|百分比|均值)/.test(body)
+}
+
+// A closed table of supplied quotes is export input, not a market lookup.
+// Require an explicit source, a symbol per row and values for every named
+// price column. Any other instruction falls through to normal routing.
+function suppliedTable(q) {
+  const head=/^(?:请|帮我)?(?:把|将)(?:以下|下面|这些)?(?:[一二两三四五六七八九十\d]+[项条组行个])?(?:已确认|已知|给定|已提供|已核对)(?:的)?(?:数据|报价|行情|股价|股票数据|行情数据)(?:整理成|做成|制成|导出为|保存为|转成)\s*(?:excel|xlsx|csv|电子表格|工作簿|表格)/u.exec(q)
+  if(!head) return
+  const tail=/(?:[。！,，]\s*(?:只|仅)(?:告诉我|回复|返回|输出)(?:生成的|导出的)?文件名)?[。！!]?$/u.exec(q)[0]
+  const body=q.slice(head[0].length,q.length-tail.length).trim()
+  const list=/^(?:[，,]\s*(?:带上|包括|包含|列出|保留)([^。:：\n]{1,60}))?[。:：\n]\s*(.+)$/su.exec(body)
+  if(!list) return
+  const columns=list[1]?.split(/[、，,和与及]/).map(x=>x.trim())??[]
+  const required=columns.filter(x=>!["股票代码","证券代码","代码"].includes(x))
+  for(const row of list[2].split(/[；;\n。]+/)) {
+    const symbol=/^(?:(?:股票代码|证券代码|代码)\s*[:：]?\s*)?(?:[a-z]{1,6}|\d{5,6})(?:\.(?:sh|sz|hk|us))?(?:\s+|[,，:：]\s*)/u.exec(row.trim())
+    if(!symbol) return
+    const fields=new Set()
+    for(const field of row.trim().slice(symbol[0].length).split(/[,，、]/)) {
+      const value=/^(现价|股价|最新价|昨收|昨收价|收盘价|开盘价|最高价|最低价|成交量|涨跌幅)\s*[:：=]?\s*[-+]?\d+(?:\.\d+)?\s*(?:元|港元|美元|股|手|%|％|usd|cny|hkd)?$/u.exec(field.trim())
+      if(!value || fields.has(value[1])) return
+      fields.add(value[1])
+    }
+    if(required.some(name=>!fields.has(name))) return
+  }
+  return {q:head[0].slice(head[0].search(/整理成|做成|制成|导出为|保存为|转成/))+tail,domain:"spreadsheet",independent:true,supplied:true}
+}
+
 function routeText(messages) {
   if (!Array.isArray(messages) || messages.length!==1) return null
   const [m]=messages
   if(m?.role!=="user" || m.source?.kind!=="user" || m.content?.length!==1 || m.content[0]?.type!=="text") return null
   let q=m.content[0].text?.trim().toLowerCase()
   if(!q || q.length>1000 || UNSAFE_TEXT.test(q) || /附件|全文检索|[\\/]/.test(q)) return null
+  q=routingInstruction(q)
+  // A history-only question does not need a fresh declaration for each
+  // domain it mentions. Keep explicit operations and mixed requests open.
+  const recall=/^(?:请)?(?:只|仅)(?:根据|依据|按|用)(?:前文|上文|本次对话|对话(?:内容|记录)?|已有信息)(?:来)?(?:回答|回顾|复述|总结|计算|作答)?[，,：:\s]+(.{2,140})$/u.exec(q)?.[1]
+  if(recall && /[？?]|多少|什么|哪[个项些]|几[人点位张度分]|差额|相差|合计|分别是/.test(recall) &&
+     !/查|搜|刷新|联网|外部|运行|计算器|文件|同步|下单|寄给|发给|发我|翻译|并|接着|再帮|转账|付款|通知|帮我|安排|添加|上传|启动|命令|脚本|更新|最新|实时|现在|核实|核对|确认一下|重做|再做|导出|另存|保存|发送|调用|访问|重新|打开|读取|制作|写入|删除|创建|修改|生成|下载|上传|编辑|执行|整理成|做成|转成|制表|绘制|画图|插件|工具|技能|全量|mcp__|[$@]|[;；]|然后|顺便|并且|另外|\b(?:use|fetch|search|call|read|run|export|create|open|send|check|refresh|update|write)\b/.test(recall))
+    return {q,domain:"chat",contextual:true,independent:true}
+  // An explicit recall request can mention many domains as past results.
+  // Only close it when there is no request for a fresh or external action.
+  if(/(?:只|仅|直接)(?:根据|依据|按|用)(?:前文|上文|对话(?:内容|记录)?)回答[。！.!]?$/u.test(q) &&
+    /之前|上次|刚才|前面|叫什么|是什么/.test(q) &&
+    !/查|搜|导出|保存为|再保存|发送|调用|重新|打开|读取|制作|写入|删除|创建|修改|生成|下载|插件|工具|技能|全量|最新|mcp__|[$@]/.test(q))
+    return {q,domain:"chat",contextual:true}
+  // A negative output constraint is not a request to load that domain.
+  const beforeExclusion=q
+  q=q.replace(/[，,。](?:请)?(?:不要|别)(?:混入|包含|提及|写入)(?:股票|行情|天气|邮件|笔记)(?:信息|内容|数据)?[。！!]?$/u,"")
   // A single quoted operand cannot name an external source or a second task.
   const operand=inlineTranslation.exec(q)?.[1]?.trim()
   if(operand && /^(?:“[^”]+”|「[^」]+」|"[^"]+"|'[^']+')$/u.test(operand)) return {q,domain:"chat"}
@@ -112,6 +205,12 @@ function routeText(messages) {
       if(externalSource.test(payload.slice(0,action.index)) || !/(?:导出|保存|生成|整理|做成|制成|发|export|save|email|send|create)/i.test(tail) || !domainsOf(tail).size) return null
       q=tail.replace(/^[，,。！？;；.!?\s]+/u,"").replace(/^(?:然后|再|同时|顺便|另外|接着|并且|并|and\s+(?:then\s+)?|then\s+|also\s+)/iu,"")
     } else if(!externalSource.test(payload)) return {q,domain:"chat"}
+  }
+  const table=suppliedTable(q)
+  if(table) return table
+  if(localAnswer(q)) {
+    const boundedRecap=q!==beforeExclusion && /(?:交接信息|交接摘要|交接说明|总结|小结|回顾)[，,](?:包含|包括|列出|写明|涵盖)/.test(q)
+    return {q,domain:"chat",contextual:true,boundedRecap}
   }
   if(wantsFull(q) || /(?:不用|不要|别用|禁止|do not |don't ).{0,8}(?:查|调用|使用|写代码|use |call )/.test(q)) return null
   // Classify bare filenames by extension. Never use their stems as service names.
@@ -142,7 +241,7 @@ export function domainFor(messages) {
 }
 export function requestRoute(messages) {
   const route=routeText(messages)
-  return {text:route?.q??"",domain:classify(messages,route),independent:route?.independent}
+  return {text:route?.q??"",domain:classify(messages,route),independent:route?.independent,contextual:route?.contextual,supplied:route?.supplied,boundedRecap:route?.boundedRecap}
 }
 function classify(messages,route) {
   if(!route || route.domain) return route?.domain??null
@@ -177,10 +276,17 @@ function words(text) {
 const incidental=new Set("which under latest changes source workspace paths turn column docs web identity still into these other folder folders without only directly any some what each those their such than where when about".split(" "))
 const alias = new Map(INTENTS.map(i=>[i.id,new Set([...i.cues,...i.terms].flatMap(s=>[...words(s)]).filter(w=>!incidental.has(w)))]))
 const generalTerms=new Set(["code","python","api","word","table","notes","test","document","plugin","design","brand","数字","任务","脚本","源码","代码","开发","插件","程序","调试","系统","数据","图片","生成","文章"])
+// Preserve declaration-order precedence even if a later domain is named first.
+const domainRank=new Map()
+for(const [i,intent] of INTENTS.entries())
+  for(const key of alias.get(intent.id)) if(!domainRank.has(key)) domainRank.set(key,i)
 export function primaryDomain(name) {
-  const lower=name.toLowerCase().replace(/_/g,"-")
-  const keys=words(lower)
-  return INTENTS.find(i=>[...keys].some(key=>alias.get(i.id).has(key)))?.id
+  let first=INTENTS.length
+  for(const key of words(name.toLowerCase().replace(/_/g,"-"))) {
+    const rank=domainRank.get(key)
+    if(rank<first) first=rank
+  }
+  return INTENTS[first]?.id
 }
 const catalogCache=new WeakMap()
 function termsOf(entry) {
@@ -192,8 +298,9 @@ function termsOf(entry) {
   return doc
 }
 export function indexMatches(entries, domain, text="") {
-  const matched=new Set(), direct=new Set(), tokens=words(text.replace(/mcp__([\w.-]+?)__[\w.-]+/g," $1 "))
+  const matched=new Set(), direct=new Set()
   if (domain==="chat") return {matched,direct}
+  const tokens=words(text.replace(/mcp__([\w.-]+?)__[\w.-]+/g," $1 "))
   const domains=domain?.split("+")??[]
   const keys=new Set(domains.flatMap(id=>[...(alias.get(id)??[])]))
   const wanted=new Set([...keys,...tokens])
@@ -238,7 +345,7 @@ const protectedSkill=/^(?:safety|security|context-optimizer|context-router|syste
 const guideSuffix=/[-_.]guide$/i
 // Only collapse a companion guide with the same task summary. Some registries
 // include the entry's own name in each summary. Do not fuzzily rank instructions.
-function distinctGuides(selected,text,prior) {
+export function distinctGuides(selected,text,prior) {
   if(selected.length<2 || !selected.some(e=>guideSuffix.test(e.name)) ||
      /技能|指南|[$@]|\b(?:skills?|guides?)\b/i.test(text)) return selected
   const retained=new Set(prior)
@@ -346,7 +453,8 @@ export function filterCatalogDecision(decision, messages, domain=domainFor(messa
   if (!Array.isArray(message.content) || message.content.length !== 1 || message.content[0]?.type !== "text") return decision
   const rows=message.source.entries
   const reusable=indexed?.length===rows.length && rows.every((e,i)=>e?.name===indexed[i]?.name && e?.description===indexed[i]?.description)
-  const selected = skillsFor(domain,reusable?indexed:rows,requestText(messages),prior,toolMatched,rows)
+  const query=domain==="chat" && !toolMatched ? "" : requestText(messages)
+  const selected = skillsFor(domain,reusable?indexed:rows,query,prior,toolMatched,rows)
   if (!selected) return decision
   const parsed = catalogLines(message.content[0].text, message.source.entries)
   if (!parsed) return decision

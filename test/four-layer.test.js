@@ -33,6 +33,19 @@ test("advanced panel uses observed declarations and settled cache, never candida
   assert.equal(next.totals.inputTokens,4208)
   assert.equal(next.totals.skipped,1)
 })
+test("PTC exports follow dispatches, not code shape or unexecuted delivery text",()=>{
+  const code='const rows="sample-only"; await tools.skill({name:"xlsx"}); inspect(await tools.export_sheet({input:rows})); // tools.present({})'
+  const base=[start(),sdk(rawSdk(["skill","export_sheet","present"])),catalog("xlsx"),
+    header("x","m",["run_code"]),reply("x","m"),
+    event("tool/call",{name:"run_code",callId:"outer",arguments:JSON.stringify({code})})]
+  const measure=(...calls)=>runtimeView([...base,...calls,event("tool/result",{message:{source:{callId:"outer"}}}),event("step/end",{})].reduce(reduceRuntime,init()))
+  const called=view=>view.items.filter(x=>x.used).map(x=>x.name).sort()
+  assert.deepEqual(called(measure()),[])
+  const result=measure(inner("skill",{name:"xlsx"}),inner("export_sheet",{input:"sample-only"}))
+  assert.deepEqual(called(result),["export_sheet","skill","xlsx"])
+  assert.equal(result.untracked,false)
+  assert(!JSON.stringify(result).includes("sample-only"))
+})
 test("advanced panel labels and filters reflect records in both languages",async()=>{
   let factory,component,labels,filter="all"
   globalThis.window={__ModuleLoader__:{load:entry=>{factory=entry.factory}}}
@@ -68,6 +81,9 @@ test("advanced panel labels and filters reflect records in both languages",async
     assert(render().includes(labels[lang].estimateRange))
     delete v.calibration
     assert.match(render(),/24\.3%/)
+    assert(render().includes(labels[lang].turnInput+" 4,208 tokens"))
+    assert(render().includes(labels[lang].turnHits+" 24.3%"))
+    assert(render().includes(labels[lang].turnMiss+" 3,184 tokens"))
     assert.doesNotMatch(render(),/遗漏|模拟|模拟值|Suggested|Missed|simulation/i)
     filter="used"
     assert.doesNotMatch(render(),/stock_price/)
@@ -127,7 +143,7 @@ test("layer 4: projection reports disjoint usage without rewriting event content
 })
 
 import {domainFor,skillsFor,requestText} from "../catalog-filter.js"
-import {toolPlan,routePresentation} from "../live.js"
+import {toolPlan,routePresentation,routeCatalog} from "../live.js"
 import {cases,holdout,audit,cross,final,fresh,unseen,names,skills} from "./bench.js"
 test("production routing preserves required names on all seven suites",()=>{
   const catalog=["find-skills","dsh-doc",...skills].map(name=>({name,description:name}))
@@ -425,6 +441,27 @@ test("PTC groups repeated optional signatures without changing field docs, bindi
   assert(collision.length>out.length+"type Args1 = string;\n".length)
 })
 
+test("PTC independent refresh keeps order only for an identical set and always reads current types",()=>{
+  const render=(names,previous,field="string")=>{
+    const rows=t=>names.map(name=>"  "+name+": "+t+";").join("\n")
+    const text="\ninterface ToolArgsMap {\n"+rows(field)+"\n}\ninterface ToolOutputMap {\n"+rows("number")+"\n}\n"+"```"
+    const r={plan:{active:true},tools:names,estimateMode:"ptc",previousOrder:previous,meter:{system:s=>s.length}}
+    const result=routePresentation({contexts:[],sections:[{name:"tools:sdk",text}]},r)
+    return {text:result.sections[0].text,order:r.sdkOrder}
+  }
+  const a=render(["stock_price","stock_history"])
+  const b=render(["stock_history","stock_price"],a.order)
+  assert.deepEqual(b,a)
+  const changed=render(["stock_history","stock_price"],a.order,"boolean")
+  assert.match(changed.text,/stock_price: boolean;/)
+  assert.notEqual(changed.text,a.text)
+  const swapped=render(["mail_search","stock_price"],a.order)
+  assert.deepEqual(swapped.order,["mail_search","stock_price"])
+  assert(!swapped.text.includes("stock_history"))
+  assert.deepEqual(render(["mail_search","stock_price","stock_history"],a.order).order,
+    ["mail_search","stock_price","stock_history"])
+})
+
 test("adding a PTC binding leaves fixed SDK members and their documentation in the prefix",()=>{
   const args="  /** Load instructions */\n  skill: {\n    name: string;\n  };"
   const opt="  /** Extract a report */\n  pdf_extract: { file: string };"
@@ -496,4 +533,220 @@ test("an MCP without resources does not advertise unrelated servers",()=>{
   const plan=toolPlan(entries(["mcp__nova__quote","read_mcp_resource"]),null,"use nova")
   const a={sections:[{name:"mcp-resource-servers",text:'Servers: ["other"].'}],contexts:[]}
   assert.equal(routePresentation(a,{plan,tools:plan.selected}).sections[0].text,"")
+})
+
+test("catalog reuse checks instructions, invocation flags and visible content",()=>{
+  let prior
+  const session={surface:{nodes:[1]},eventAt:()=>prior}
+  const send=(rule="Use skills",invocable=true)=>{
+    const source={kind:"skill-catalog",form:"catalog",entries:[
+      {name:"xlsx",description:"Excel spreadsheets",invocation:{modelInvocable:invocable}},
+      {name:"imagegen",description:"generate images"}]}
+    const text=["<system-reminder>",rule,"<available_skills>","- `xlsx`: Excel spreadsheets","- `imagegen`: generate images","</available_skills>","</system-reminder>"].join("\n")
+    const r={agent:{session},domain:"spreadsheet",skills:[],plan:{selected:["export_sheet"]},removed:1,mcp:0,omittedSections:0}
+    return routeCatalog({kind:"enter",messages:[{role:"user",source,content:[{type:"text",text}]}]},r,[user("Export as Excel").data]).messages
+  }
+  prior=event("user/message",send()[0])
+  assert.equal(prior.data.source.entries.length,1)
+  assert.equal(send().length,0)
+  assert.match(send("Updated guidance")[0].content[0].text,/Updated guidance/)
+  assert.equal(send(undefined,false)[0].source.entries[0].invocation.modelInvocable,false)
+  session.surface.nodes=[]
+  assert.equal(send().length,1)
+})
+
+test("PTC linked growth preserves the prior order in both maps without reviving absent tools",()=>{
+  const sdk=names=>"SDK\n"+rawSdk(names)+"\n```"
+  const render=(tools,sdkOrder)=>{
+    const r={plan:{active:true},tools,estimateMode:"ptc",sdkOrder}
+    const text=routePresentation({contexts:[],sections:[{name:"tools:sdk",text:sdk([...tools,"skill"])}]},r).sections[0].text
+    return [text,r.sdkOrder]
+  }
+  const [,prior]=render(["stock_price"])
+  const tools=["export_sheet","stock_price"]
+  assert.equal(render(tools,prior)[0],sdk(["skill","stock_price","export_sheet"]))
+  assert.equal(render(tools)[0],sdk(["skill",...tools]))
+  assert.equal(render(["export_sheet"],prior)[0],sdk(["skill","export_sheet"]))
+})
+
+test("turn counters handle cache writes, retries, repeated endings, missing receipts and reset",()=>{
+  const end=event("step/end",{})
+  const answer=reply("x","m")
+  answer.data.usage.cacheWriteTokens=300
+  let s=[start(),header("x","m",["read"]),event("assistant/attempt",{}),answer,end,end,
+    start(2),reply("x","m",2),event("step/end",{step:1,turn:1}),end,start(3),end].reduce(reduceRuntime,init())
+  assert.deepEqual(runtimeView(s).turnStats,{lastStep:3,steps:2,skipped:1,input:8716,read:2048,output:194,retries:1})
+  assert.equal(s.totals.inputTokens,8716)
+  const missing=reply("x","m",4)
+  missing.data.usage={inputTokens:40}
+  s=[start(4),missing,end].reduce(reduceRuntime,s)
+  assert.equal(s.turnStats.read,null)
+  assert.equal(s.totals.readTokens,null)
+  assert.equal([start(5),reply("x","m",5),end].reduce(reduceRuntime,s).totals.readTokens,null)
+  assert.equal(s.turnStats.output,null)
+  s=reduceRuntime(s,event("step/start",{step:1,turn:2}))
+  assert.equal(s.turnStats.steps,0)
+  assert.equal(s.turnStats.input,0)
+  assert.equal(s.totals.inputTokens,8756)
+})
+
+test("automatic calibration trims an isolated outlier, explicit overrides win",()=>{
+  const provider="demo",model="sample"
+  const routerStep={removed:83,mcp:47,sections:0,estimatedSaved:23942,basis:{mode:"ptc",tools:23942,skills:0}}
+  const s=[start(),event("user/message",{source:{kind:"skill-catalog",entries:[],routerStep}}),
+    header(provider,model,["run_code"])].reduce(reduceRuntime,init())
+  const rows=[40000,41000,42000].map(n=>[83,47,23942,0,n])
+  const get=(pairs,manual)=>runtimeView(s,manual,{samples:()=>pairs})
+  assert.equal(get(rows.slice(0,2)).calibration.source,"auto")
+  assert.equal(get([...rows,[83,47,23942,0,80000]]).calibration.confidence,"low")
+  assert.equal(get(rows).calibration.source,"auto")
+  assert.equal(get(rows).routing.estimatedSaved,41000)
+  assert.equal(get([[83,47,23942,0,80000],...rows,rows[0],rows[1]]).calibration.samples,5)
+  assert.equal(get(rows,[{provider,model,ptc:[rows[0]]}]).routing.estimatedSaved,40000)
+  const sample=n=>[83,47,23942,0,n]
+  for(const tail of [1000,100000]) {
+    const trial=get([...rows,sample(tail),sample(43000)])
+    assert.equal(trial.routing.estimatedSaved,41500)
+    assert.equal(trial.calibration.source,"auto")
+    assert.equal(trial.calibration.samples,4)
+  }
+  assert.equal(get([...rows,sample(91000),sample(90000)]).calibration.confidence,"low")
+  assert.equal(get([...rows,sample(8000),sample(95000)]).calibration.confidence,"low")
+  assert.equal(get(rows,[{provider,model,ptc:[...rows,sample(43000),sample(120000)]}]).calibration.samples,5)
+})
+
+test("quoted search terms and labels do not introduce unrelated capabilities",()=>{
+  const tools=entries(["read","mcp__siyuan__search","mcp__siyuan__list","mcp__mail__search",
+    "stock_price","xlsx_read","pdf_extract","mcp__rhino__draw","generate_image"])
+  const skills=entries(["find-skills","siyuan-notes","a-stock-data","xlsx","sculta","pdf"])
+  for(const [q,required,exclude] of [
+    ["在思源笔记中搜索“股票行情”",["mcp__siyuan__search"],["stock_price","a-stock-data"]],
+    ["在思源笔记中检索「Rhino 建模」并导出 Excel",["mcp__siyuan__search","xlsx_read","xlsx"],["mcp__rhino__draw","sculta"]],
+    ['Search my notes for "stock price"',["mcp__siyuan__search"],["stock_price","a-stock-data"]],
+    ['Search my inbox for "stock price"',["mcp__mail__search"],["stock_price","a-stock-data"]],
+    ["生成一张海报，标题为“股票行情”",["generate_image"],["stock_price"]],
+    ["把“股票行情”写入 Excel 单元格",["xlsx_read","xlsx"],["stock_price","a-stock-data"]],
+    ["在思源笔记中搜索“Excel”，再查一下苹果股价",["mcp__siyuan__search","stock_price","a-stock-data"],["xlsx_read","xlsx"]],
+    ["在思源笔记里搜索“行情”并生成 PDF",["mcp__siyuan__search","pdf_extract","pdf"],["stock_price"]],
+  ]) {
+    const msg=[user(q).data], text=requestText(msg), domain=domainFor(msg)
+    const plan=toolPlan(tools,domain,text)
+    const names=[...plan.selected,...(skillsFor(domain,skills,text,[],true)??skills).map(x=>x.name)]
+    for(const key of required) assert(names.includes(key),q+" "+key)
+    for(const key of exclude) assert(!names.includes(key),q+" "+key)
+    assert.equal(msg[0].content[0].text,q)
+  }
+  for(const q of ["使用“Rhino”建模","用思源笔记整理“股票行情”","在思源笔记中搜索“mcp__rhino__draw”","在思源笔记里搜索“Excel”里的数据"]) {
+    const msg=[user(q).data]
+    assert(!requestText(msg) || requestText(msg).includes("“"),q)
+  }
+})
+
+test("short text-only requests stay closed, named and external work stays available",()=>{
+  const classify=q=>domainFor([user(q).data])
+  for(const q of [
+    "把“天气真好。”翻译成英文。只要译文。",
+    "请拟一份通知，写明开始时间。",
+    "上面的两笔支出合计多少？",
+    "不用再查，按刚才的报价计算差额。",
+    "地点改成图书馆二楼，会议定于明早八点，请用一句话确认时间地点。",
+    "把重点列出来，仅用对话里的内容。",
+    "列一份不超过 80 字的清单，不要提及行情。"
+  ]) assert.equal(classify(q),"chat",q)
+  for(const q of [
+    "请记住我的项目地址，以后按此送达，用一句话确认地点。", "算一下这张发票一共多少元", "从附件提取上面的金额合计多少？",
+    "写一份通知，发给同事", "把上面的一共多少写入 Excel", "把刚才的两项合计多少，顺便订票",
+    "用 mcp__nova__add 计算刚才的差额", "查一下气温，用一句话确认",
+    "请用报销插件计算上面的差额", "刚才的订单一共多少元并且提交付款"
+  ]) assert.notEqual(classify(q),"chat",q)
+  assert.equal(classify("换个话题，查一下明天的天气"),"weather")
+  assert.equal(classify("在思源笔记里搜索“天气”"),"notes")
+  const rows=entries(["mcp__weather__now","mcp__weather__forecast","mcp__mail__search","web_search"])
+  const plan=toolPlan(rows,"weather","天气")
+  assert.deepEqual([...plan.deny],["mcp__mail__search"])
+})
+
+test("a text interlude reuses only a still-identical visible shortlist",()=>{
+  let prior
+  const session={surface:{nodes:[1]},eventAt:()=>prior}
+  const emit=(domain,description)=>{
+    const source={kind:"skill-catalog",form:"catalog",entries:[
+      {name:"xlsx",description},{name:"imagegen",description:"images"}]}
+    const text=["Use skills","<available_skills>","- `xlsx`: "+description,
+      "- `imagegen`: images","</available_skills>"].join("\n")
+    const r={agent:{session},domain,skills:[],plan:{selected:[]},removed:1,mcp:0,omittedSections:0}
+    return routeCatalog({kind:"enter",messages:[{role:"user",source,content:[{type:"text",text}]}]},r,[user(domain==="chat"?"你好":"导出 Excel").data]).messages
+  }
+  prior=event("user/message",emit("spreadsheet","Excel")[0])
+  assert.equal(prior.data.source.entries.length,1)
+  assert.equal(emit("chat","Excel").length,0)
+  assert.equal(emit("chat","Excel v2").length,1)
+  session.surface.nodes=[]
+  assert.equal(emit("chat","Excel").length,1)
+})
+
+test("a recent working set never preloads skills, survives a return and expires on changes",()=>{
+  let prior
+  const session={surface:{nodes:[1]},eventAt:()=>prior}
+  const entries=["mail","weather","siyuan","xlsx","pdf","imagegen","travel"].map(name=>({
+    name,description:name,invocation:{modelInvocable:true,userInvocable:true}
+  }))
+  const emit=(domain,reuse=false,extra=new Set())=>{
+    const source={kind:"skill-catalog",form:"catalog",entries:structuredClone(entries)}
+    const text=["A skill is a reusable set of task-specific instructions. The following skills are available in this session:","<available_skills>",...source.entries.map(x=>"- `"+x.name+"`: "+x.description),"</available_skills>"].join("\n")
+    const r={agent:{session},domain,reuse,extra,menuReceipt:reuse?2:domain==="chat"?1:null,skills:[],plan:{selected:["lookup"],target:"lookup"},removed:1,mcp:0,omittedSections:0}
+    const result=routeCatalog({kind:"enter",messages:[{role:"user",source,content:[{type:"text",text}]}]},r,[])
+    if(result.messages.length)prior=event("user/message",result.messages[0])
+    return {names:result.messages[0]?.source.entries.map(e=>e.name),active:r.skills}
+  }
+  session.surface.nodes.push(2)
+  assert.deepEqual(emit("mail").names,["mail"])
+  assert.equal(emit("mail",true).names,undefined)
+  assert.deepEqual(emit("weather"),{names:["mail","weather"],active:["weather"]})
+  assert.deepEqual(emit("mail"),{names:undefined,active:["mail"]})
+  // A bound tool was requested after the initial turn. The visible menu
+  // need not shrink if the matching subset and its permissions still agree.
+  const extra=new Set(["mcp__mail__inbox"])
+  assert.deepEqual(emit("mail",false,extra),{names:undefined,active:["mail"]})
+  entries[1].invocation.modelInvocable=false
+  assert.deepEqual(emit("mail",false,extra).names,["mail"])
+  assert.equal(emit("mail").names,undefined)
+  entries[1].invocation.modelInvocable=true
+  emit("mail",true)
+  emit("weather")
+  emit("notes")
+  emit("spreadsheet")
+  assert.equal(emit("pdf").names.length,5)
+  assert.deepEqual(emit("image").names,["imagegen"])
+  emit("image",true)
+  session.surface.nodes=[1]
+  assert.deepEqual(emit("weather").names,["weather"])
+  assert.equal(emit("chat").names,undefined)
+  assert.deepEqual(emit("notes"),{names:["siyuan","weather"],active:["siyuan"]})
+  session.surface.nodes=[]
+  assert.deepEqual(emit("mail").names,["mail"])
+})
+
+test("only an explicitly continuing session may retain a small initial skill list",()=>{
+  const source={kind:"skill-catalog",form:"catalog",entries:[{name:"xlsx",description:"spreadsheets"}]}
+  const text=["<system-reminder>","Use skills","<available_skills>","- `xlsx`: spreadsheets","</available_skills>","</system-reminder>"].join("\n")
+  const decision={kind:"enter",messages:[{role:"user",source,content:[{type:"text",text}]}]}
+  const send=(continuing,size)=>{
+    const r={agent:{session:{}},domain:"chat",skills:[],continuing,plan:{selected:[]},
+      meter:{message:m=>m.source.entries.length?size:100}}
+    return routeCatalog(decision,r,[user("本次对话中请用一句话确认").data]).messages[0].source.entries.length
+  }
+  assert.equal(send(true,300),1)
+  assert.equal(send(true,301),0)
+  assert.equal(send(false,250),0)
+  assert.equal(send(true,NaN),0)
+  assert.equal(toolPlan(entries(["stock_price","skill","context_router_expand"]),"chat").deny.has("stock_price"),true)
+})
+
+test("recall does not re-open a file or suppress an actual fresh request",()=>{
+  const classify=q=>domainFor([user(q).data])
+  assert.equal(classify("之前保存股价的 Excel 叫什么？直接根据前文回答。"),"chat")
+  for(const text of ["先打开上次的 Excel，直接根据前文回答。","查询最新股价，直接根据前文回答。",
+    "请使用上次的 mcp__mail__search，直接根据前文回答。","重新生成之前的 Excel，直接根据前文回答。"])
+    assert.notEqual(classify(text),"chat")
 })

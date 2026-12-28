@@ -8,11 +8,11 @@
 
 Standard and PTC modes keep DSH permission checks in place. PTC built-ins stay available. Unclear tasks may keep the full catalog. The model can request missing tools with `context_router_expand`.
 
-**v0.15.0** defers redundant companion guides unless requested by name. After switching topics, you can refer to “the results from two turns ago” when that turn is still visible. In supported PTC declarations, multiple tools can share identical parameter and result types while retaining their own names, descriptions and validation.
+**v0.16.3** keeps tool declarations stable when you ask about prior results in Standard mode. For a clear request to restate supplied facts, it blocks unnecessary expansion. In PTC, a single eligible skill can load with the request, saving a separate model round trip.
 
 ## Install
 
-Version 0.15.0 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
+Version 0.16.3 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
 
 ### 1. Initialize a separate Web profile
 
@@ -24,10 +24,10 @@ dsh --profile router-demo-fresh --from-default-profile web --dump-default-config
 
 ### 2. Choose one installation method
 
-Download the [release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.15.0/dsh-context-router-0.15.0.tgz) and run this command in the download directory.
+Download the [release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.16.3/dsh-context-router-0.16.3.tgz) and run this command in the download directory.
 
 ```sh
-dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.15.0.tgz
+dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.16.3.tgz
 ```
 
 Alternatively, run these commands from the project root to install from source.
@@ -72,23 +72,25 @@ Both requests must finish without tool calls. If omitted tools and skills total 
 
 ## Reading the panel
 
-![PTC inspector showing the first request of the stock price test](docs/ptc.png)
+![PTC panel with turn input, cache hits, uncached input, output and routing counters](docs/ptc.png)
 
-*The panel shows the first stock price request from the earlier v0.15.0 candidate test. Input and routing counts come from the isolated run. Provider and model names are placeholders.*
+*The v0.16.3 panel uses illustrative values here. Measured results follow below.*
 
 Provider input includes history and cache activity. Estimated savings cover omitted declarations, newly sent skill summaries and optional guidance. Treat this as an estimate of tokens saved, separate from billing. Missing records show a dash.
 
-### Input tokens with and without v0.15.0
+### v0.16.3 in long conversations
 
-![Two runs of five short tasks. Standard input fell from 50,492 to 13,009 tokens. PTC input fell from 96,239 to 20,351.](docs/benchmark-en.svg)
+![112 turns per mode. Standard input fell from 1,882,198 to 893,429 tokens. PTC input fell from 1,780,626 to 1,216,983.](docs/benchmark-en.svg)
 
-**Standard used 37,483 fewer input tokens and PTC used 75,888 fewer** with routing enabled. The full-catalog baseline ran with the plugin disabled. Both setups used the same live model, 48 simulated tools and 20 skill summaries. Each passed all ten checks per mode.
+**Standard used 988,769 fewer input tokens (52.53%) and PTC used 563,643 fewer (31.65%).** Each mode ran four 28-turn conversations covering corrections, topic changes, recall and spreadsheet exports. The routed build passed 112/112 turns per mode without rereading skills.
 
-Each run covered translation, a stock quote, a follow-up Excel export, PDF extraction and 3D modeling. Input includes cache reads up to the translation or first correct business call. Results vary with longer conversations and different catalogs. [Task breakdown, earlier releases and limits](docs/benchmarks.md)
+Standard cache hit rates ranged from 82.43% to 82.90% across the four conversations. Over 12 recall turns, business tool declarations fell from 32 with RC7 to zero. PTC kept its built-ins and used the same number of model requests as RC7.
+
+The full baseline and RC9 routing logic shipped in this release ran in separate batches with DeepSeek Flash, 48 simulated business tools and 20 simulated skills. Input includes history and cache reads. Token reductions do not predict billing savings. [Method, comparisons and limits](docs/benchmarks.md)
 
 ## Data and permissions
 
-The router reads visible session context and agent registrations. It temporarily narrows declarations, respects existing permissions and never runs a requested tool on the user's behalf. It sends no telemetry. The local calibration cache holds a hash of the provider, model and mode, timestamps and numeric counters. Samples expire after 30 days. DSH and your provider still handle requests under their own settings. DSH may retain catalogs, declarations and counters with a session. Redact private names and paths before sharing diagnostics.
+The router reads visible session context and agent registrations. It temporarily narrows declarations, respects existing permissions and never runs a requested tool on the user's behalf. It sends no telemetry. The local calibration cache holds a hash of the provider, model and mode, timestamps and numeric counters. Samples expire after 30 days. DSH and your provider still handle requests under their own settings. In PTC the model can receive eligible skill instructions directly. DSH may retain those instructions, catalogs, declarations and counters in session history. Redact private names and paths before sharing diagnostics.
 
 If a capability is missing, name it explicitly or ask the model to use `context_router_expand`. See [usage and recovery](docs/usage.md).
 

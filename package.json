@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-router",
-  "version": "0.15.0",
+  "version": "0.16.3",
   "type": "module",
   "engines": {
     "dsh": "0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-alpha.1"
@@ -31,7 +31,9 @@
     "docs/overview-en.png",
     "docs/standard.png",
     "docs/ptc.png",
-    "docs/benchmark.svg"
+    "docs/benchmark.svg",
+    "docs/benchmark-zh.svg",
+    "docs/benchmark-en.svg"
   ],
   "dependencies": {
     "zod": "4.6.6"
@@ -40,6 +42,7 @@
     "test": "node --check client.js && node --check catalog-filter.js && node --test test/router.test.js test/experiment.test.js test/budget.test.js test/stable.test.js test/v5.test.js test/live.test.js test/catalog-filter.test.js test/four-layer.test.js test/calibration.test.js",
     "bench": "node test/bench.js",
     "test:host": "node test/desktop.cjs",
+    "release:pack": "node .github/pack-release.mjs",
     "market:index": "node test/market-index.js"
   },
   "dsh": {

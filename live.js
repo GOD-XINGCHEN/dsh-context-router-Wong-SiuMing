@@ -1,5 +1,6 @@
 // Conservative native request gate. It never stores message text; text is
 // inspected synchronously and discarded after deciding whether to arm a mask.
+import {isDeepStrictEqual} from "node:util"
 import {selectToolEntries} from "./catalog-filter.js"
 const invocation = /^(?:使用|调用|请使用|use|call)\s+([A-Za-z0-9_.-]+)(?:\s+(?:工具|tool))?[。.!！]?\s*$/i
 
@@ -118,7 +119,7 @@ export function installLiveGate(ctx) {
 
 // Keep tested host transports, built-in tools and context management available.
 // All other names are candidates, including packages installed after startup.
-import {domainFor,requestRoute,filterCatalogDecision,hasCue,indexMatches,requestText,primaryDomain} from "./catalog-filter.js"
+import {requestRoute,distinctGuides,skillsFor,filterCatalogDecision,hasCue,indexMatches,primaryDomain} from "./catalog-filter.js"
 export const metricsByStep = new WeakMap()
 const fixed=new Set((
   "run_code context_router_expand skill ask_user_question apply_patch read read_image write edit glob grep bash pwsh terminal " +
@@ -138,6 +139,11 @@ const systemName=/(?:^|[-_:])(?:security|safety|guard|policy|approval|permission
 export function toolPlan(entries,domain,text="",prior=[],extraNames=new Set()) {
   const domains=new Set(domain?.split("+"))
   const extra=entries.filter(e=>!fixed.has(e.name) && !resources.has(e.name) && !systemName.test(e.name))
+  if(domain==="chat" && !prior.length && !extraNames.size) {
+    const deny=new Set(extra.map(e=>e.name))
+    for(const t of entries) if(resources.has(t.name)) deny.add(t.name)
+    return {active:true,deny,servers:new Set(),allowResources:false,selected:[]}
+  }
   const binding=!domain && singleBinding.exec(text)?.[1]?.toLowerCase()
   const requested=binding || (!domain && invocation.exec(text)?.[1]?.toLowerCase())
   const candidates=requested ? extra.filter(t=>t.name.toLowerCase()===requested) : []
@@ -196,6 +202,95 @@ function estimate(r,measure) {
   } catch { /* report unavailable for this step */ }
   return null
 }
+// Specialize only explicit, single-purpose reads. Keep selection open when
+// a compound request, a direct invocation or ambiguous bindings need it.
+function readIntent(domain,q) {
+  // A completed quote update between punctuation marks is a status report.
+  // Preserve the update guard for commands and mixed tasks.
+  if(domain==="finance") q=q?.replace(/(^|[，,。；;])\s*(?:行情|报价|价格)已(?:经)?更新\s*(?=[，,。；;！!]|$)/g,"$1")
+  if(!q || /分红|股息|日历|除权|降雨|空气质量|拆分|合并|预览|链接|并列出|列出所有|指定|拒绝|未授权|不许|不要|不用|无需|禁止|仅用|只用|调用|插件|技能|mcp__|[$@]|发给|发送|写入|删除|发布|创建|更新|保存|导出|同步|下单|转发|编辑|修改|添加|下载|上传|生成|然后|顺便|另外|并且|同时|以及|标记|归档|转移|移动|并发|新建|回复邮件|汇款|转账|购买|付款|执行|\b(?:don't|without|only use|send|delete|edit|save|post|create|then|also|calendar|forecast|dividends|rain|preview|merge|split|link|list)\b/i.test(q)) return
+  // A draft or reply after a lookup is a separate operation. Quoted
+  // search subjects have already been removed by requestRoute.
+  if(domain==="mail" && /起草|草拟|代拟|(?:写|拟|建|存|打开|代我).{0,6}(?:草稿|回信|回复)|(?:并|再|后)(?:查看|看|打开|浏览|列出)收件箱|\b(?:draft|compose|reply|forward|archive)\b/i.test(q)) return
+  if(domain==="pdf" && /提取(?:文字|文本)|extract (?:the )?text/i.test(q)) return "extract"
+  if(!/查|搜|检索|获取|\b(?:lookup|look up|search|fetch|find|check|get)\b/i.test(q)) return
+  if((domain==="notes" || domain==="mail") && /搜索|搜一下|检索|查找|search|find/i.test(q)) return "search"
+  if(domain==="weather" && /现在|当前|此刻|current|now/i.test(q) && !/预报|明天|未来|forecast/i.test(q)) return "weather"
+  if(domain==="finance" && /股价|现价|历史行情|收盘价|股票行情|stock price|historical price/i.test(q))
+    return /历史|收盘|交易日|historical/i.test(q) ? "history" : "price"
+}
+const readOps={
+  search:/(?:^|[._-])(?:search|find)(?:$|[._-])/i,
+  weather:/(?:^|[._-])(?:current|now)(?:$|[._-])/i,
+  price:/(?:^|[._-])(?:price|quote)(?:$|[._-])/i,
+  history:/(?:^|[._-])(?:history|historical|kline)(?:$|[._-])/i,
+  extract:/(?:^|[._-])extract(?:$|[._-])/i
+}
+const changesData=/(?:^|[._-])(?:send|draft|create|link|update|remove|delete|publish|edit|write|place|upload|append|submit|buy|sell|post|insert|order|cancel|set)(?:$|[._-])/i
+function focusRead(plan,r) {
+  r.exportBinding=null
+  const op=readOps[r.read]
+  if(r.sheetExport) {
+    const exports=plan.selected.filter(n=>/(?:^|[._-])export(?:$|[._-])/i.test(n) && (primaryDomain(n)==="spreadsheet" || /(?:^|[._-])sheet(?:$|[._-])/.test(n)))
+    if(exports.length===1) plan.sheetTool=exports[0]
+    if(exports.length===1 && r.linkedTools?.size && !r.gap && !r.extra.size && /^[a-zA-Z_][a-zA-Z0-9_.-]{0,95}$/.test(exports[0]))
+      r.exportBinding=exports[0]
+    if(exports.length===1 && (r.linkedTools?.size || r.supplied)) plan.selected=plan.selected.filter(n=>{
+      if(r.linkedTools?.has(n) || r.extra.has(n) || n===exports[0] || lifecycle.test(n)) return true
+      if(r.supplied && !/^(?:xlsx|sheet|spreadsheet)_(?:chart|convert)$/.test(n)) return true
+      if(!/(?:^|[._-])(?:calendar|dividends|chart|convert)(?:$|[._-])/i.test(n)) return true
+      plan.deny.add(n);return false
+    })
+  }
+  if(!op) return
+  const key=n=>n.replace(/^mcp__.+?__/,"")
+  const targets=plan.selected.filter(n=>op.test(key(n)) && !changesData.test(key(n)))
+  if(targets.length!==1) return
+  plan.target=targets[0]
+  const owner=serverOf(plan.target)
+  const family=owner??plan.target.split(/[._-]/)[0]
+  plan.selected=plan.selected.filter(n=>{
+    if(n===plan.target || r.extra.has(n) || r.linkedTools?.has(n) || lifecycle.test(key(n))) return true
+    if(owner ? serverOf(n)!==owner : serverOf(n) || n.split(/[._-]/)[0]!==family) return true
+    // Unknown helpers (including read/get after search) are never dropped.
+    if(!changesData.test(key(n)) && !/(?:^|[._-])(?:join|split|preview|calendar|dividends|air|rain|forecast|list|inbox)(?:$|[._-])/i.test(key(n))) return true
+    plan.deny.add(n)
+    return false
+  })
+}
+
+// Resolve a data field only from this step's actual export declaration.
+// An identifier, path or template is not a table payload.
+function exportField(definition) {
+  try {
+    const schema=definition?.parameters
+    if(schema?.type!=="object" || !Array.isArray(schema.required) || schema.required.length!==1 ||
+      schema.oneOf || schema.anyOf || schema.allOf || schema.$ref || schema.if || schema.dependentRequired) return
+    const [key]=schema.required
+    if(typeof key!=="string" || !/^(input|content|data|rows|csv|text)$/i.test(key)) return
+    const fields=schema.properties
+    if(!fields || !Object.hasOwn(fields,key)) return
+    const attr=fields[key]
+    if(attr?.type!=="string" || Object.keys(attr).some(k=>!["type","title","description"].includes(k))) return
+    if(Object.keys(fields).some(k=>k!==key && !["format","responseFormat","response_format"].includes(k))) return
+    return key
+  } catch { return }
+}
+
+// Normalize only the routing probe, never the original DSH message. Reuse
+// the history classifier's action exclusions and keep PTC declarations intact.
+function nativeRecall(agent,message) {
+  if(message?.content?.length!==1 || message.content[0]?.type!=="text") return
+  const raw=message.content[0].text
+  if(typeof raw!=="string" || raw.length>240) return
+  const match=/^(?:请)?(?:仅|只)(?:凭|基于|根据|依据|按|用)(?:本次|当前|这段|以上)?(?:聊天记录|聊天内容|对话历史|对话上下文|前面的对话|上面的对话|已有对话|前文信息|上文信息)(?:来)?(?:回答|回顾|作答)?[，,：: ]+([^。！？!?；;，,]{2,100}[。？?]?)$/u.exec(raw.trim())
+  if(!match || !/(?:多少|几|什么|哪|差额|相差|合计|分别是)/.test(match[1]) ||
+     /预[订定]|预约|提醒|预设|预留|转给|订票|补充|联系|帮忙|安排|核验|记录到|记住|推送|转发|分享|发到|发出|校验|下单|通知|执行|重算|再做|存到|申请|寄出|打印|上传|下载|复制|粘贴|渲染|写一|检索|刷新|外部|实时|获取|同步|使用|接入|[a-z]{6,}/i.test(match[1])) return
+  const probe=requestRoute([{...message,content:[{...message.content[0],text:"只根据前文回答，"+match[1]}]}])
+  if(probe.domain==="chat" && probe.independent && probe.contextual &&
+     !agent.ctx.tools.getAll(agent).some(t=>t.name==="run_code")) return probe
+}
+
 function capture(r,text="") {
   release(r)
   r.removed=0;r.mcp=0;r.omittedSections=0;r.plan=null
@@ -210,8 +305,25 @@ function capture(r,text="") {
     const source=ptc ? tools.registrations : tools
     const before=source.getAll(agent)
     if (before.some(x=>!x?.name || typeof x.description!=="string") || new Set(before.map(x=>x.name)).size!==before.length) return
+    const handoff=r.handoff && !r.extra.size && before.some(t=>t.name==="present") &&
+      priorExport(agent.session,r.handoff,r.handoff.tool,r.turn,ptc)
+    if(handoff && !r.domain) r.domain="spreadsheet"
     const plan=toolPlan(before,r.domain,text,r.tools.filter(n=>!r.extra.has(n)),r.extra)
     if (!plan.active) return
+    // A confirmed, explicitly requested present-only handoff can keep the
+    // fixed tool set. Never hide an unknown helper or a requested expansion.
+    if(handoff &&
+       plan.selected.every(n=>n===r.handoff.tool || /^(?:xlsx|sheet|spreadsheet)_(?:chart|convert|read)$/.test(n))) {
+      for(const name of plan.selected) plan.deny.add(name)
+      plan.selected=[]
+      // present is fixed, so it never appears in selected. It is still
+      // the matched tool for this request, including catalog selection.
+      plan.presentOnly=true
+    }
+    focusRead(plan,r)
+    if(r.exportBinding && r.filenameOnly && !r.supplied)
+      plan.exportField=exportField(before.find(t=>t.name===r.exportBinding))
+    r.pinnedSkill=ptc && before.some(t=>t.name==="skill")
     r.plan=plan;r.tools=plan.selected
     const deny=[...plan.deny]
     if (!deny.length) return
@@ -237,30 +349,56 @@ const expandHelp="Request missing tool/skill by query for next step. After no ma
 // rc.5 renders maxLength-constrained objects as unknown. Only show a typed
 // hint for our exact declaration. The host still validates the original schema.
 const opaqueExpand="  /** "+expandHelp+" */\n  context_router_expand: unknown;"
-const typedExpand="  /** Only for missing tools/skills. full after miss. */\n  context_router_expand: {query?:string; full?:boolean};"
+const typedExpand="  /** Only request a missing binding. Inspect required skills fully on load. After required skill loads, follow their instructions and use listed bindings directly without expanding them. full only after a miss. */\n  context_router_expand: {query?:string; full?:boolean};"
 
 // Keep the common SDK prefix stable when an optional binding is added.
 // Only move complete entries, with their docs. Do not touch unfamiliar layouts.
-function fixedPrefix(body,allowed) {
-  if(!allowed.size) return body
-  const common=[],optional=[]
+function sdkRows(body) {
+  const result=[]
   const member=/(?:  \/\*\* [^\n]* \*\/\n)?  ("[\w$.-]+"|[A-Za-z_$][\w$]*): [^\n]+(?:\n  (?:  |[}\]])[^\n]*)*/y
   for(let i=0;i<body.length;) {
     member.lastIndex=i
     const match=member.exec(body)
-    if(!match || !match[0].endsWith(";") || member.lastIndex<body.length && body[member.lastIndex]!=="\n") return body
+    if(!match || !match[0].endsWith(";") || member.lastIndex<body.length && body[member.lastIndex]!=="\n") return null
     const name=match[1].replace(/^"|"$/g,"")
-    ;(allowed.has(name)?optional:common).push(match[0])
+    result.push({name,key:match[1],line:match[0]})
     i=member.lastIndex+1
   }
-  return optional.length===allowed.size && common.length ? common.concat(optional).join("\n") : body
+  return result
+}
+
+function fixedPrefix(body,allowed,order) {
+  if(!allowed.size) return body
+  const rows=sdkRows(body)
+  if(!rows) return body
+  const common=[],optional=[]
+  for(const row of rows) {
+    if(allowed.has(row.name)) optional.push(row)
+    else common.push(row.line)
+  }
+  if(optional.length!==allowed.size || new Set(optional.map(x=>x.name)).size!==allowed.size) return body
+  // Keep linked bindings first. For independent requests preserve order only
+  // for identical sets. Both maps always use the current DSH declarations.
+  const prior=order.names??order.prior??(order.previous?.length===allowed.size ? order.previous : null)
+  if(prior?.length && prior.every(name=>allowed.has(name)) && prior.some((name,i)=>name!==optional[i].name)) {
+    const rank=new Map(prior.map((name,i)=>[name,i]))
+    optional.sort((a,b)=>(rank.get(a.name)??prior.length)-(rank.get(b.name)??prior.length))
+  }
+  order.names??=optional.map(x=>x.name)
+  return common.concat(optional.map(x=>x.line)).join("\n")
 }
 
 // Share only byte-identical rendered types, including field documentation.
 // Keep the binding, its own description and its actual validation unchanged.
-function compactSdk(text, selected, exporting) {
+function compactSdk(text, selected, exporting, order) {
   if (!text.includes("interface ToolArgsMap {\n") ||
       !text.includes("\ninterface ToolOutputMap {\n") || !text.endsWith("\n"+'```')) return text
+  // rc.5: put the invariant TypeScript declarations before the varying
+  // registry. Forward type references are legal. Leave unknown trailers alone.
+  const footer="\n\ntype ToolName = keyof ToolOutputMap\n\ndeclare class ToolCallError extends Error {\n  readonly name: \"ToolCallError\";\n  readonly toolName: ToolName;\n}\n\ndeclare const tools: {\n  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}"
+  const maps=text.indexOf("\n\ninterface ToolArgsMap {\n")
+  if(maps>0 && text.endsWith(footer+"\n"+'```') && text.indexOf(footer)===text.lastIndexOf(footer))
+    text=text.slice(0,maps)+footer+text.slice(maps,-footer.length-4)+text.slice(-4)
   const allowed=new Set(selected)
   for(const type of ["ToolArgsMap","ToolOutputMap"]) {
     if(!allowed.size && type==="ToolOutputMap") break
@@ -270,7 +408,7 @@ function compactSdk(text, selected, exporting) {
     const from=start+marker.length, end=text.indexOf("\n}",from)
     if(end<0) continue
     const body=text.slice(from,end)
-    const ordered=fixedPrefix(body,allowed)
+    const ordered=fixedPrefix(body,allowed,order)
     const typed=type==="ToolArgsMap" ? ordered.replace(opaqueExpand,typedExpand) : ordered
     const member=/^  ("[\w$.-]+"|[A-Za-z_$][\w$]*): (\{\n(?:    [^\n]*\n)+  \}(?: & Record<string, JsonValue>)?);$/gm
     const counts=new Map(), seen=new Map(), aliases=[]
@@ -319,6 +457,75 @@ function compactSdk(text, selected, exporting) {
   return text
 }
 
+const evidenceName="context-router:evidence"
+const evidenceOrder=5010
+const guideName="context-router:ptc-guide"
+
+// Give bulky built-ins stable definitions without splitting the live list
+// of names. Only the two recognized host interfaces may use these aliases.
+const sdkOpening="Program-only SDK bindings:\n\n```ts\n"
+function stableSdk(guide,text) {
+  const original=[guide,text]
+  if(/\bRouterFixed(?:Args|Results)\b/.test(text)) return original
+  const startMaps=text.indexOf("interface ToolArgsMap {\n")
+  const header=text.slice(sdkOpening.length,startMaps)
+  // Only the rc.5 host prelude, never an optional type or a tool description.
+  if(!text.startsWith(sdkOpening) || startMaps<0 || !header.startsWith("type JsonValue = ") ||
+     !header.endsWith("  [K in ToolName]: (args: ToolArgsMap[K]) => Promise<ToolOutputMap[K]>;\n}\n\n") ||
+     /\b(?:interface|Args\d+|Result\d+)\b|\/\*|```/.test(header)) return original
+  const definitions=[]
+  let keys
+  for(const [type,alias] of [["ToolArgsMap","RouterFixedArgs"],["ToolOutputMap","RouterFixedResults"]]) {
+    const marker="\ninterface "+type+" {\n"
+    const start=text.indexOf(marker), from=start+marker.length, end=text.indexOf("\n}",from)
+    if(start<0 || start!==text.lastIndexOf(marker) || end<0) return original
+    const body=text.slice(from,end), taken=[], names=[], members=[]
+    const rows=sdkRows(body)
+    if(!rows) return original
+    for(const {name,key,line} of rows) {
+      if(!fixed.has(name)) members.push(line)
+      else {
+        if(/\b(?:Args\d+|Result\d+|ToolArgsMap|ToolOutputMap)\b/.test(line)) return original
+        names.push(name);taken.push(line)
+        if(key!==name || members.length) return original
+      }
+    }
+    if(!taken.length || new Set(names).size!==names.length || keys && !isDeepStrictEqual(keys,names)) return original
+    keys=names
+    definitions.push("interface "+alias+" {\n"+taken.join("\n")+"\n}")
+    text=text.slice(0,start)+"\ninterface "+type+" extends "+alias+" {\n"+members.join("\n")+text.slice(end)
+  }
+  if(original[1].length-text.length<512) return original
+  text=sdkOpening+"// Fixed bindings: "+keys.join(" ")+"\n"+text.slice(startMaps)
+  if(keys.includes("skill")) guide+="\n\nBefore acting on a required skill, inspect its full instructions in run_code and read them before calling business tools. Do not batch a first skill load with the task. Reuse complete, current instructions already visible unless a reload is requested or required."
+  return [guide+"\n\nFixed types for the bindings listed in the current SDK. Each new pair of maps replaces the preceding pair. Use only current bindings:\n```ts\n"+header+definitions.join("\n\n")+"\n```",text]
+}
+
+// rc.5 appends changed SDK sections to history. Give the invariant guide
+// a separate identity, keeping the complete, current type maps together.
+// Without incremental admission the original assembly is already optimal.
+function incrementalPresentation(a,ptc) {
+  if(!Array.isArray(a?.sections) || a.sections.some(s=>s.complete)) return a
+  const sections=[...a.sections]
+  if(!sections.some(s=>s.name===guideName)) {
+    const i=sections.findIndex(s=>s.name==="tools:sdk")
+    const sdk=sections[i]
+    const split=sdk?.text?.indexOf("\n\nProgram-only SDK bindings:\n\n```ts\n")??-1
+    if(ptc && split>0 && sdk.order===5000 && sdk.interpolate===false && !sdk.required && !sdk.retire &&
+      !sdk.replacement && sdk.text.startsWith("## Writing code for run_code\n") &&
+      sdk.text.includes("\ninterface ToolArgsMap {\n") && sdk.text.includes("\ninterface ToolOutputMap {\n") &&
+      sdk.text.endsWith("\n```")) {
+      const [guide,text]=stableSdk(sdk.text.slice(0,split),sdk.text.slice(split+2))
+      sections.splice(i,1,{name:guideName,order:4999,interpolate:false,text:guide},{...sdk,text})
+    } else sections.push({name:guideName,order:4999,retire:true,text:"The previous run_code guide no longer applies."})
+  }
+  // DSH ignores retirement unless that section was actually admitted.
+  if(!sections.some(s=>s.name===evidenceName)) sections.push({
+    name:evidenceName,order:evidenceOrder,retire:true,text:"The previous lookup reminder no longer applies."
+  })
+  return {...a,sections}
+}
+
 // Only remove optional, attributable add-on guidance. Host policy and unknown
 // system sections stay intact. DSH re-introduces required runtime contexts.
 export function routePresentation(a,r,bundles=[]) {
@@ -350,7 +557,9 @@ export function routePresentation(a,r,bundles=[]) {
   const sections=a.sections.map(x=>{
     if(x.name==="tools:sdk" && r.estimateMode==="ptc" && !x.required && !x.complete && !x.retire) {
       const exporting=r.exporting && ["spreadsheet","document","slides","pdf"].some(id=>domains.has(id))
-      const text=compactSdk(x.text,r.tools,exporting)
+      const order={prior:r.sdkOrder,previous:r.previousOrder}
+      const text=compactSdk(x.text,r.tools,exporting,order)
+      if(order.names) r.sdkOrder=order.names
       if(text===x.text) return x
       // An extra argument hint has a cost, even if nothing was deduplicated.
       const removedCost=r.toolEstimate??0
@@ -373,6 +582,20 @@ export function routePresentation(a,r,bundles=[]) {
   r.omittedSections=a.contexts.length-contexts.length+sections.filter((x,i)=>x!==a.sections[i] && x.name!=="tools:sdk").length
   r.sectionEstimate=estimate(r,m=>sections.reduce((sum,x,i)=>x===a.sections[i] || x.name==="tools:sdk" ? sum :
     sum+m.system(a.sections[i].text)-m.system(x.text),0))
+  // Keep the hint after the SDK. It never grants access or triggers a call.
+  // An unchanged hint is not re-admitted by the host. If a previously
+  // missed read is now an input to an export, identify that dependency.
+  const source=r.exporting && r.missedRead && r.tools.includes(r.missedRead) ? r.missedRead : null
+  const hint=r.gap && source
+    ? "A required lookup lacks a confirmed result. Before exporting, check for a successful "+source+" result for the original request. A different lookup cannot verify it. If still missing and permitted, use that read first. If unavailable, report the gap and stop. Never repeat an export."
+    : r.gap ? "The preceding lookup lacks a confirmed result. Do not calculate or export using the prior assistant’s unsupported answer. If permitted, check the original source with a read-only tool first. If verification is unavailable, explicitly report the missing fact. Do not repeat writes." : ""
+  if(hint && !sections.some(x=>x.name===evidenceName || x.complete)) {
+    sections.push({name:evidenceName,order:evidenceOrder,text:hint})
+    if(r.sectionEstimate!=null) {
+      const cost=estimate(r,m=>m.system(hint))
+      r.sectionEstimate=cost==null ? null : r.sectionEstimate-cost
+    }
+  }
   r.sdkDelta=sdkDelta
   return {...a,contexts,sections}
 }
@@ -382,9 +605,30 @@ function previousCatalog(session) {
   const visible=session.surface.nodes
   for (let i=visible.length-1;i>=0;i--) {
     const e=session.eventAt(visible[i])
-    if (e?.type==="user/message" && e.data.source?.kind==="skill-catalog") return e.data.source
+    if (e?.type==="user/message" && e.data.source?.kind==="skill-catalog") return e.data
   }
 }
+// rc.5 switches between two stock wrappers even when the visible list
+// is identical. Ignore only the exact stock transition, never custom guidance.
+const catalogIntro="A skill is a reusable set of task-specific instructions. The following skills are available in this session:"
+const catalogUpdate="The available skill catalog changed. This complete catalog replaces every earlier available-skills list in this session:"
+const initialRule="If the user names a skill, or the task clearly matches a skill's description, call the `skill` tool with the exact skill name before taking task actions. Load all applicable skills, then follow their full instructions. This catalog contains summaries only; do not infer or follow a skill's instructions until it has been loaded."
+const updateRule="Use only names in this replacement catalog. If the user names a listed skill, or the task clearly matches its description, call the `skill` tool with the exact name before acting."
+function sameCatalogContent(before,after) {
+  if(isDeepStrictEqual(before,after)) return true
+  if(before?.length!==1 || typeof before[0]?.text!=="string" || before[0].type!=="text") return false
+  const text=before[0].text
+  const intro=text.includes("\n<available_skills>\n</available_skills>\n")
+    ? "No skills selected. Answer directly if the task needs no tools." : catalogIntro
+  if(!text.startsWith("<system-reminder>\n"+intro+"\n\n<available_skills>\n") ||
+      !text.includes("\n</available_skills>\n\n"+initialRule+"\n")) return false
+  const updated=text.replace(intro,catalogUpdate).replace("\n"+initialRule+"\n","\n"+updateRule+"\n")
+  return isDeepStrictEqual([{...before[0],text:updated}],after)
+}
+// The marker follows the actual visible catalog, not the session or a name.
+// A restored branch with new objects simply rebuilds its shortlist.
+const activeMenus=new WeakMap()
+const shortSummary=e=>!/[-_.]guide$/i.test(e.name) && e.description.length<=120
 export function routeCatalog(decision,r,messages) {
   r.skillEstimate=0
   if (decision?.kind!=="enter" || r.expanded) return decision
@@ -395,20 +639,119 @@ export function routeCatalog(decision,r,messages) {
     if(!r.catalog || r.catalog.length!==rows.length || rows.some((e,i)=>e.name!==r.catalog[i].name || e.description!==r.catalog[i].description))
       r.catalog=rows.map(({name,description})=>({name,description}))
   }
-  const next=filterCatalogDecision(decision,messages,r.domain,r.skills,null,!!r.plan?.selected.length,r.catalog)
+  const prior=source ? previousCatalog(session) : null
+  // Revalidate both the visible metadata and the host's surrounding rules.
+  function matchesPrior(names) {
+    const check=filterCatalogDecision(decision,messages,"chat",names,null,false,r.catalog)
+    const rebuilt=check!==decision && check.messages.find(m=>m.source?.kind==="skill-catalog")
+    if(!rebuilt || !isDeepStrictEqual(prior.source.entries,rebuilt.source.entries) ||
+       !sameCatalogContent(prior.content,rebuilt.content)) return false
+    return true
+  }
+  function retainPrior(names) {
+    if(!matchesPrior(names)) return
+    r.visibleSkills=new Set(names)
+    return {...decision,messages:decision.messages.filter(m=>m.source!==source)}
+  }
+  // A text-only interlude doesn't need to revoke a still-valid shortlist
+  // already in history. Rebuild from today's registry and compare all flags.
+  if((r.domain==="chat" || r.domain==="targeted") && !r.skills.length &&
+      prior?.source?.routerTotal!=null && !prior.source.incomplete && prior.source.form==="catalog") {
+    const kept=retainPrior(prior.source.entries.map(e=>e.name))
+    if(kept) {
+      if(r.domain==="chat" && r.menuReceipt!=null && prior.source.entries.length===1)
+        activeMenus.set(prior.source,r.menuReceipt)
+      return kept
+    }
+  }
+  let next=filterCatalogDecision(decision,messages,r.domain,r.skills,null,!!(r.plan?.selected.length || r.plan?.presentOnly),r.catalog)
   if (next===decision) {
     if(source) r.visibleSkills=new Set(r.catalog.map(e=>e.name))
     return decision
   }
-  const cat=next.messages.find(m=>m.source?.kind==="skill-catalog" && m.source.form==="catalog")
+  let cat=next.messages.find(m=>m.source?.kind==="skill-catalog" && m.source.form==="catalog")
+  // An explicit continuing conversation can otherwise start with an empty
+  // list and then resend replacement instructions at every topic switch.
+  // Preserve DSH's small initial directory only if two such switches would
+  // already cost as much. Neither tool visibility nor large catalogs change.
+  if(r.continuing && !prior && !cat.source.entries.length && source.entries.length) {
+    const original=decision.messages.find(m=>m.source===source)
+    const full=estimate(r,m=>m.message(original)), empty=estimate(r,m=>m.message(cat))
+    // A complete directory suppresses future DSH catalog events. If it
+    // contains a matching companion guide, keep task-specific admission
+    // available instead. Explicit requests still see both entries.
+    if(full!=null && empty!=null && full<=3*empty &&
+       distinctGuides(source.entries,"",[]).length===source.entries.length) {
+      r.visibleSkills=new Set(source.entries.map(e=>e.name))
+      return decision
+    }
+  }
   r.visibleSkills=new Set(cat.source.entries.map(e=>e.name))
   r.skills=cat.source.entries.map(e=>e.name).filter(n=>n!=="dsh-doc" && n!=="find-skills")
-  const prior=previousCatalog(session)
-  if (prior?.routerTotal!=null && !prior.incomplete && prior.entries?.length===cat.source.entries.length) {
-    // DSH may enumerate unchanged skills in a different order after refresh.
-    const visible=new Map(prior.entries.map(e=>[e.name,e.description]))
-    if(cat.source.entries.every(e=>visible.get(e.name)===e.description))
-      return {...next,messages:next.messages.filter(m=>m!==cat)}
+  // A calculation or text interlude after a confirmed read can span topics.
+  // Reuse only summaries actually admitted on this branch. The active list
+  // is presentation-only. Keep r.skills and all tool permissions task-local.
+  const anchor=r.reuse ? r.menuReceipt : prior && activeMenus.get(prior.source)
+  const warm=prior && anchor!=null && session?.surface?.nodes?.includes(anchor)
+  // Unchanged single-skill reads need no second parse of the full catalog.
+  if(prior?.source?.routerTotal!=null && !prior.source.incomplete && prior.source.form===cat.source.form &&
+     isDeepStrictEqual(prior.source.entries,cat.source.entries) && sameCatalogContent(prior.content,cat.content)) {
+    if(warm && r.reuse && prior.source.routerTotal===source.entries.length && !r.extra?.size)
+      activeMenus.set(prior.source,anchor)
+    return {...next,messages:next.messages.filter(m=>m!==cat)}
+  }
+  // A still-visible catalog may include the source and the sheet skill.
+  // Keep those summaries on a return read only if every entry is unchanged.
+  if(!warm && r.returnRead && r.plan?.target && !r.gap && !r.extra.size &&
+     prior?.source?.routerTotal===source.entries.length && !prior.source.incomplete &&
+     prior.source.form==="catalog" && r.skills.length===1 &&
+     prior.source.entries.length>cat.source.entries.length && prior.source.entries.length<=5 &&
+     prior.source.entries.every(shortSummary)) {
+    const names=prior.source.entries.map(e=>e.name)
+    if(cat.source.entries.every(e=>names.includes(e.name)) && visibleLoad(session,r.skills[0])) {
+      const kept=retainPrior(names)
+      if(kept) return kept
+    }
+  }
+  if(warm && prior.source.routerTotal===source.entries.length && !prior.source.incomplete &&
+     prior.source.form==="catalog" && r.skills.length &&
+     (r.reuse || r.plan?.target || r.sheetExport || r.existingFile)) {
+    const old=prior.source.entries
+    const names=old.map(e=>e.name)
+    const merged=new Set([...names,...r.visibleSkills])
+    // A newly requested tool doesn't invalidate an unchanged skill subset.
+    // Never merge a new skill into an expanded step or skip revalidation.
+    if((!r.extra?.size || merged.size===names.length) &&
+       names.length && merged.size<=5 && merged.size<source.entries.length &&
+       old.every(shortSummary) && cat.source.entries.every(shortSummary) &&
+       matchesPrior(names)) {
+      if(merged.size===names.length) {
+        activeMenus.set(prior.source,anchor)
+        r.visibleSkills=merged
+        return {...decision,messages:decision.messages.filter(m=>m.source!==source)}
+      }
+      const combined=filterCatalogDecision(decision,messages,"chat",[...merged],null,false,r.catalog)
+      const view=combined!==decision && combined.messages.find(m=>m.source?.kind==="skill-catalog")
+      if(view && view.source.entries.length===merged.size && view.source.entries.every(e=>merged.has(e.name)) &&
+         view.content[0].text.length<=2*cat.content[0].text.length) {
+        activeMenus.set(view.source,anchor)
+        r.visibleSkills=merged
+        next=combined
+        cat=view
+      }
+    }
+  }
+  // A follow-up read or handoff of an existing file can still use its
+  // two-skill directory. Revalidate both entries. No tool is carried here.
+  if(((r.narrowFollow && r.plan?.target) || r.existingFile) && !r.extra.size && r.skills.length===1 &&
+     prior?.source?.routerTotal!=null && prior.source.form==="catalog" && !prior.source.incomplete &&
+     prior.source.routerStep?.domain?.split("+").includes(r.domain) &&
+     prior.source.entries.length===cat.source.entries.length+1) {
+    const names=prior.source.entries.map(e=>e.name)
+    if(cat.source.entries.every(e=>names.includes(e.name))) {
+      const kept=retainPrior(names)
+      if(kept) return kept
+    }
   }
   // An unchanged catalog returned above was never re-emitted. Count only new text.
   const original=decision.messages.find(m=>m.source===source)
@@ -432,8 +775,8 @@ function counts(r) {
 
 // Only use names from this agent's visible registry and the catalog emitted by
 // DSH. Do not replay calls, inspect tool output or persist request arguments.
-function extend(r,query,kind="any") {
-  if(!r || r.skip || r.expanded || typeof query!=="string") return null
+function extend(r,query,kind="any",hit) {
+  if(!r || r.skip || r.expanded || r.restate || typeof query!=="string") return null
   const q=query.trim().toLowerCase()
   if(!q || q.length>160 || /[\r\n]/.test(q)) return null
   const {agent}=r, tools=agent.ctx.tools, root=tools.getAll(agent)
@@ -442,17 +785,44 @@ function extend(r,query,kind="any") {
   const skills=kind==="tool" ? [] : r.catalog??[]
   let names=pool.filter(e=>e.name.toLowerCase()===q).map(e=>e.name)
   let ids=skills.filter(e=>e.name.toLowerCase()===q).map(e=>e.name)
+  // The host does not resend an unchanged directory on every turn.
+  // Consult only its last visible, complete catalog for an exact name.
+  if(hit && !names.length && !ids.length && !r.catalog && !q.startsWith("mcp__")) {
+    const source=previousCatalog(agent.session)?.source
+    if(source?.form==="catalog" && source.incomplete!==true && Array.isArray(source.entries)) {
+      const entry=source.entries.find(e=>e.name?.toLowerCase()===q)
+      if(entry) {hit.skill=entry.name;return 0}
+    }
+  }
   let domain=null
   if (!names.length && !ids.length && kind==="any") {
     if(/^mcp__[\w.-]+?__[\w.-]+$/.test(q)) return null
     const msg=[{role:"user",source:{kind:"user"},content:[{type:"text",text:q}]}]
-    if(!requestText(msg)) return null
-    domain=domainFor(msg)
-    if(domain==="chat") return null
-    names=toolPlan(pool,domain,q).selected
-    ids=[...indexMatches(skills,domain,q).matched]
+    const {text,domain:requested}=requestRoute(msg)
+    if(!text || requested==="chat") return null
+    domain=requested
+    const plan=toolPlan(pool,domain,text)
+    // Resolve a repeated, unambiguous read just as we did on admission.
+    // Never widen a search into a send/write merely because it was requested twice.
+    if(hit && r.plan?.target && r.read && domain===r.domain && readIntent(domain,text)===r.read) {
+      const focused={selected:plan.selected.slice(),deny:new Set()}
+      focusRead(focused,r)
+      if(focused.target===r.plan.target) {
+        plan.selected=focused.selected
+        hit.tool=focused.target
+      }
+    }
+    names=plan.selected
+    // Reapply the same companion-guide rule for an already visible lookup.
+    // An exact skill request above still bypasses this shortcut.
+    const selected=hit?.tool && skills.length ? skillsFor(domain,skills,text,r.skills,true) : null
+    ids=selected ? selected.map(e=>e.name) : [...indexMatches(skills,domain,text).matched]
   }
   if(!ids.length && !names.length) return null
+  if(hit && !domain) {
+    if(names.length===1 && !r.plan?.deny.has(names[0])) hit.tool=names[0]
+    else if(!names.length && ids.length===1 && r.visibleSkills?.has(ids[0])) hit.skill=ids[0]
+  }
   let count=0
   for(const name of names) if(r.plan?.deny.has(name) && !r.extra.has(name)) {
     r.extra.add(name);count++
@@ -496,6 +866,120 @@ function notice(r,event) {
   for(const m of args.code.slice(0,32000).matchAll(/(?:^|[;\n])\s*(?:(?:(?:let|const|var)\s+)?[\w$]+\s*=\s*|inspect\(\s*|return\s+)?await\s+tools(?:\.([\w$]+)|\[['"]([\w.-]+)['"]\])\s*\(/g)) {
     const name=m[1]??m[2]
     if(r.plan?.deny.has(name)) extend(r,name,"tool")
+  }
+}
+
+// A PTC program can inspect skill.content instead of the rendered object.
+// Require the complete instruction block in model-visible output in that case.
+// Inspect only matching tool events, never retain instructions between calls.
+function shownSkill(name,result,dispatch) {
+  const start='<skill_content name="'+name+'">'
+  const open="<skill_instructions>\n", close="\n</skill_instructions>\n</skill_content>"
+  const rendered=text=>typeof text==="string" && text.startsWith(start) &&
+    text.includes(open) && text.trimEnd().endsWith(close)
+  const blocks=result?.message?.content
+  if(!Array.isArray(blocks)) return false
+  if(blocks.some(b=>b.type==="text" && rendered(b.text))) return true
+  const logged=dispatch?.content?.find(b=>b.type==="text" && rendered(b.text))?.text
+  if(!logged) return false
+  const body=logged.slice(logged.indexOf(open)+open.length,logged.lastIndexOf(close))
+  // Several inspect() calls can share a single result. Require a whole,
+  // exact rendered block, not a substring of the skill body.
+  return !!body.trim() && blocks.some(b=>b.type==="text" && typeof b.text==="string" &&
+    (b.text.trim()===body.trim() || ("\n"+b.text+"\n").includes("\n"+logged.trimEnd()+"\n")))
+}
+function visibleLoad(session,name) {
+  const nodes=session.surface?.nodes
+  if(!nodes || !/^[a-zA-Z0-9_.-]{1,96}$/.test(name)) return false
+  const results=new Map()
+  let dispatched, loaded, entry
+  for(let i=nodes.length-1;i>=0 && i>=nodes.length-480;i--) {
+    const e=session.eventAt(nodes[i]), d=e?.data
+    if(!d) continue
+    if(e.type==="user/message" && d.source?.kind==="skill-catalog") {
+      const row=d.source.entries?.find(x=>x.name===name)
+      if(!row || d.source.incomplete || row.invocation?.modelInvocable===false ||
+        (entry && !isDeepStrictEqual(row,entry))) return false
+      if(loaded) return true
+      entry=row
+    }
+    if(loaded) continue
+    if(e.type==="user/message" && d.source?.kind==="context-router-skill" && d.source.name===name &&
+       d.content?.length===1 && d.content[0].type==="text" &&
+       d.content[0].text.includes('<skill_content name="'+name+'">') &&
+       d.content[0].text.trimEnd().endsWith("</skill_content>")) {
+      loaded=true
+      continue
+    }
+    if(e.type==="tool/result" && !d.isError && !d.error && !d.message?.isError) {
+      const id=d.message?.source?.callId??d.message?.toolCallId
+      if(id) results.set(id,nodes[i])
+    }
+    if(e.type==="tool/call" && dispatched && d.callId===dispatched) {
+      if(d.name!=="run_code") return false
+      loaded=true
+    }
+    if(d.name!=="skill" || (e.type!=="tool/call" && e.type!=="tool/ptc-dispatch")) continue
+    let args
+    try {args=typeof d.arguments==="string" ? JSON.parse(d.arguments) : d.arguments} catch {return false}
+    if(args?.name!==name) continue
+    if(d.isError || d.error || dispatched) return false
+    const ptc=e.type==="tool/ptc-dispatch"
+    const id=ptc?d.rootCallId:d.callId
+    if(!results.has(id) || !shownSkill(name,session.eventAt(results.get(id))?.data,ptc?d:null)) return false
+    if(ptc) dispatched=id
+    else loaded=true
+  }
+  return false
+}
+
+// A requested response format is not a second operation. Accept a short
+// quoted acknowledgement, never a second instruction outside the quotes.
+function handoffOnly(text) {
+  const request=text.replace(/[，,；;。！!]\s*(?:成功后|完成后|交付后)?(?:请)?(?:只|仅)(?:需)?(?:回复|返回|输出)\s*(?:“[^”\r\n]{1,32}”|"[^"\r\n]{1,32}"|「[^」\r\n]{1,32}」)[。！.!]?$/u,"")
+  const action=request.replace(/[，。！,;；\s]*(?:请)?(?:不要|不用|无需|别)重新(?:做|建|生成)[。！.!]?$/u,"")
+  return action!==request && /^(?:现在|请|麻烦|只|直接|帮我|用|使用|调用|\s)*present\s*(?:工具)?\s*(?:把|将)?(?:刚才|刚刚|之前|已|刚|上面)(?:已|刚)?生成的?\s*(?:excel|xlsx)?\s*(?:文件|表格|工作簿)\s*(?:交付|提供下载)(?:给我)?(?:一次)?$/u.test(action)
+}
+
+// Check the current branch before reusing an export receipt. Do not infer file
+// existence, data, schema or permissions from an earlier dispatch.
+function priorExport(session,last,binding,turn,ptc) {
+  // The last export request is authoritative, even if no tool was called.
+  // A branch switch, pruning or a mode switch cancels this optional hint.
+  if(!last || last.turn>=turn || turn-last.turn>8 || last.receipt==null ||
+     last.call==null || ptc!==(last.dispatch!=null)) return false
+  const nodes=session.surface?.nodes
+  if(!nodes) return false
+  const result=nodes.lastIndexOf(last.receipt)
+  if(result<0 || result<nodes.length-240) return false
+  const action=ptc ? last.dispatch : last.call
+  const pos=nodes.lastIndexOf(action,result)
+  const call=ptc ? nodes.lastIndexOf(last.call,pos) : pos
+  return call>=0 && pos>=0 && nodes.lastIndexOf(last.anchor,call)>=0 &&
+    session.eventAt(action)?.data?.name===binding
+}
+
+// Keep only the positions of the current export attempt after the turn.
+// A later failure must not inherit the success of an earlier invocation.
+function observeSheet(r,{type,data:d,seq}) {
+  const sheet=r.sheet
+  if(!sheet || !d || (d.turn!=null && d.turn!==r.turn)) return
+  if(type==="tool/call" && d.name==="run_code" && d.callId && !d.error && !d.isError)
+    sheet.programs.set(d.callId,seq)
+  if((type==="tool/call" || type==="tool/ptc-dispatch") && d.name===sheet.name) {
+    const ptc=type==="tool/ptc-dispatch"
+    const id=ptc ? d.rootCallId : d.callId
+    sheet.call=ptc ? sheet.programs.get(id) : seq
+    sheet.dispatch=ptc ? seq : undefined
+    sheet.receipt=undefined
+    sheet.pending=id && sheet.call!=null && !d.error && !d.isError ? id : undefined
+  }
+  if(type==="tool/result") {
+    const id=d.message?.source?.callId??d.message?.toolCallId
+    sheet.programs.delete(id)
+    if(!id || sheet.pending!==id) return
+    sheet.pending=undefined
+    if(d.message && !d.message.isError && !d.isError && !d.error) sheet.receipt=seq
   }
 }
 
@@ -543,18 +1027,145 @@ function resume(session,skip=0) {
   return !skip && (domains.size || tools.length) ? {domain:[...domains].join("+")||null,tools,skills:[],extra:new Set()} : null
 }
 
+// Track receipts only for an explicit read. A proposed tool call, a skill
+// load or a successful unrelated run_code does not confirm a business result.
+function observeLookup(r,{type,data:d,seq}) {
+  if(!r.lookup || r.skip || r.expanded || !d) return
+  if(d.turn!=null && d.turn!==r.turn) return
+  if(type==="assistant/message" && d.turn===r.turn && d.message?.source?.kind==="model")
+    r.answered=!d.interrupted && d.message.content?.some(b=>b.type==="text" && b.text?.trim()) && !d.message.content.some(b=>b.type==="tool-call")
+  if(r.confirmed) return
+  // Only assist a failed parse before any dispatch. Never enqueue another
+  // step or assume that a failed program could not have performed a write.
+  if(r.estimateMode==="ptc" && r.mayCheck && r.plan?.target && !r.repairUsed) {
+    if(type==="approval/asked" || type==="approval/decided" || type==="tool/ptc-dispatch" ||
+       type==="tool/call" && (d.name!=="run_code" || r.parseRoot)) r.noRepair=true
+    if(type==="tool/call" && d.name==="run_code") r.parseRoot=d.callId
+    if(type==="tool/result" && r.parseRoot && r.parseRoot===(d.message?.source?.callId??d.message?.toolCallId)) {
+      r.parseRoot=null
+      const blocks=d.message?.content
+      r.parseFailed=!r.noRepair && d.message?.isError===true && blocks?.length===1 &&
+        blocks[0]?.type==="text" && /^(?:SyntaxError:|Unexpected token\b|Invalid TypeScript syntax\b)/i.test(blocks[0].text)
+    }
+  }
+  // Loading one skill only reads instructions. Require the whole call chain
+  // before allowing the missing lookup check. Other attempts stay terminal.
+  if(type==="approval/asked" || type==="approval/decided") r.attempted=true
+  if(type==="assistant/message") {
+    const calls=d.message?.content?.filter(b=>b.type==="tool-call")
+    if(calls?.length) {
+      const call=calls[0]
+      if(!r.mayCheck || r.skillCall || calls.length!==1 || !call.id || d.interrupted ||
+         call.name!==(r.estimateMode==="ptc" ? "run_code" : "skill")) r.attempted=true
+      else r.skillCall={id:call.id,name:call.name}
+    }
+  }
+  if(type==="assistant/message" && r.answered) {
+    r.blocked=d.message.content.some(b=>b.type==="text" &&
+      /授权|权限|批准|确认后|请确认|隐私|拒绝|禁止|安全限制|无法协助|[?？]|permission|approval|not allowed|cannot comply|unauthorized/i.test(b.text))
+  }
+  const skill=r.skillCall
+  if(type==="tool/call") {
+    if(!skill || skill.started || d.callId!==skill.id || d.name!==skill.name) r.attempted=true
+    else skill.started=true
+  }
+  if(type==="tool/ptc-dispatch") {
+    if(!skill?.started || skill.done || skill.inner || skill.name!=="run_code" ||
+       d.rootCallId!==skill.id || d.name!=="skill" || d.isError || d.error) r.attempted=true
+    else skill.inner=true
+  }
+  const matches=()=>r.plan?.target ? d.name===r.plan.target :
+    r.tools.includes(d.name) && !changesData.test(d.name)
+  if(type==="tool/call" && d.callId) {
+    if(d.name==="run_code") r.outer.add(d.callId)
+    else if(matches()) r.lookup.add(d.callId)
+  }
+  if(type==="tool/ptc-dispatch" && !d.isError && !d.error && matches()) {
+    const id=d.rootCallId??d.parentCallId??(r.outer.size===1 ? r.outer.values().next().value : null)
+    if(r.outer.has(id)) r.lookup.add(id)
+  }
+  if(type==="tool/result") {
+    const id=d.message?.source?.callId??d.message?.toolCallId
+    const ok=d.message && !d.message.isError && !d.error && !d.isError
+    if(!skill?.started || skill.done || id!==skill.id || !ok ||
+       (skill.name==="run_code" && !skill.inner)) r.attempted=true
+    else skill.done=true
+    r.outer.delete(id)
+    if(r.lookup.delete(id) && ok) {
+      r.confirmed=true
+      r.receipt=seq
+    }
+  }
+}
+
 function remember(r) {
-  return {domain:r.domain,tools:[...r.tools],skills:[...r.skills],extra:new Set(r.extra),exporting:r.exporting}
+  // Confirming a different fact on a linked read cannot validate an earlier
+  // one. Keep a caution for one more dependent step, never for a new topic.
+  const unverified=r.lookup && r.answered && !r.confirmed ? 1 : r.carryGap && r.answered ? 2 : 0
+  const missedRead=unverified===1 && r.checkId && !r.attempted && !r.blocked ? r.checkedName :
+    unverified===2 ? r.missedRead : null
+  return {unverified,missedRead,receipt:r.receipt,read:r.confirmed && r.plan?.target && r.tools.length===1 ? r.read : null,domain:r.domain,sdkOrder:r.sdkOrder,tools:[...r.tools],skills:[...r.skills],extra:new Set(r.extra),exporting:r.exporting}
+}
+
+// Use only a new entry in the live, scoped DSH catalog. The host owns
+// discovery, invocation flags and rendering. Never call a tool on the user's
+// behalf, synthesize a user invocation, or cache a returned instruction.
+async function admitSkill(r,decision,signal) {
+  const {agent,plan,meter}=r
+  // A single export may carry source skills from an earlier read.
+  // Only the newly selected spreadsheet skill is eligible here.
+  const sheet=r.filenameOnly && r.sheetExport && plan?.sheetTool && !r.missingFile
+  const candidates=sheet ? r.skills.filter(n=>primaryDomain(n)==="spreadsheet") : r.skills
+  if(!meter?.skillMessage || !signal || signal.aborted || r.extra.size || r.gap ||
+     !r.pinnedSkill || (!sheet && (!r.mayCheck || !plan?.target)) || candidates.length!==1 ||
+     !decision.messages.every(m=>["user","runtime-context","skill-catalog"].includes(m.source?.kind))) return
+  const menu=decision.messages.find(m=>m.source.kind==="skill-catalog")?.source
+  const name=candidates[0]
+  if(!menu?.routerTotal || menu.incomplete || menu.form!=="catalog" || /[-_.]guide$/i.test(name) ||
+     (!sheet && primaryDomain(name)!==r.domain) || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) return
+  const row=menu.entries.find(e=>e.name===name)
+  if(!row || previousCatalog(agent.session)?.source.entries?.some(e=>e.name===name) ||
+     visibleLoad(agent.session,name)) return
+  // A catalog replacement can hide an older load. Never pre-admit again
+  // across such a boundary; a normal model lookup remains available.
+  const nodes=agent.session.surface?.nodes
+  if(!nodes) return
+  for(let i=nodes.length-1;i>=0 && i>=nodes.length-480;i--) {
+    const e=agent.session.eventAt(nodes[i])
+    if(e?.type==="user/message" && e.data?.source?.kind==="context-router-skill" && e.data.source.name===name) return
+  }
+  const registry=agent.ctx.get("skills"), wd=agent.ctx.get("workingDirectory")
+  if(!registry?.get || !wd || wd.host(agent.session)!==undefined) return
+  const limit=AbortSignal.any([signal,AbortSignal.timeout(350)])
+  const opts={cwd:await wd.ensure(agent,limit),scope:agent,signal:limit}
+  const item=await registry.get(name,opts)
+  if(limit.aborted || item?.name!==name || item.description!==row.description ||
+     item.invocation?.modelInvocable!==true || item.invocation.userInvocable!==true ||
+     typeof item.content!=="string" || !item.content.trim() || item.content.length>6000 ||
+     typeof item.provider!=="string" || item.resourceBase?.host!=null) return
+  return meter.skillMessage(item)
 }
 
 export function mountRouting(ctx,meter,auto) {
-  const sessions=new Map(), previous=new WeakMap()
+  const sessions=new Map(), previous=new WeakMap(), gaps=new WeakMap(), sheets=new WeakMap()
   const end=r=>{
     if(!r) return
     release(r)
     const session=r.agent.session
-    if(!r.expanded && !r.skip) previous.set(session,remember(r))
-    else previous.delete(session)
+    if(r.sheet && !r.expanded && !r.skip && r.anchor!=null)
+      sheets.set(session,{tool:r.sheet.name,anchor:r.anchor,call:r.sheet.call,dispatch:r.sheet.dispatch,receipt:r.sheet.receipt,turn:r.turn})
+    else if(r.skip || r.expanded || r.exporting && !r.existingFile) sheets.delete(session)
+    if(!r.expanded && !r.skip) {
+      previous.set(session,remember(r))
+      // Only receipt status, operation class and surface position survive.
+      // A later independent success cannot clear a different missing read.
+      if(r.lookup && r.read && r.answered && r.anchor!=null) {
+        const list=(gaps.get(session)??[]).filter(x=>r.turn-x.turn<=8 &&
+          !(r.confirmed && r.gap && x.domain===r.domain && x.read===r.read))
+        if(!r.confirmed) list.push({domain:r.domain,read:r.read,turn:r.turn,anchor:r.anchor})
+        gaps.set(session,list.slice(-8))
+      }
+    } else { previous.delete(session);gaps.delete(session) }
     sessions.delete(session)
   }
   const current=agent=>agent && sessions.get(agent.session)
@@ -566,15 +1177,23 @@ export function mountRouting(ctx,meter,auto) {
     async execute(args,exec){
       const r=current(exec.agent)
       if (!r || r.expanded || r.skip) return "No further routing filters to remove."
+      if(r.restate) return "Use the provided details to answer directly. No external action was requested."
       if(args?.full===true && r.failed) {
         release(r);r.domain=null;r.expanded=true;r.tools=[];r.skills=[];r.extra.clear();previous.delete(exec.agent.session)
         return "Continue on the next step with all normally available capabilities."
       }
       if(typeof args?.query!=="string" || !args.query.trim()) return "Specify query with the missing tool, skill or capability."
-      const count=extend(r,args.query)
+      const hit={}
+      const count=extend(r,args.query,"any",hit)
       r.failed=count===null
       if(r.failed) return "No match. Answer directly if possible. Otherwise refine query or request full=true."
-      return count ? "Added "+count+" for next step." : "Already available. Check current declarations."
+      if(count) return "Added "+count+" for next step."
+      if(hit.tool && /^[a-zA-Z_][a-zA-Z0-9_.-]{0,95}$/.test(hit.tool)) {
+        const target=r.estimateMode==="ptc" ? "tools["+JSON.stringify(hit.tool)+"] via run_code" : JSON.stringify(hit.tool)
+        return "Already available. Use "+target+" directly if needed. No further expansion is necessary."
+      }
+      if(hit.skill) return "Already listed in the visible skill catalog. Follow its loading rules. No further expansion is necessary."
+      return "Already available. Check current declarations."
     }
   })
   ctx.on("agent/inbox/claimed",({agent,message,turn})=>{
@@ -584,21 +1203,106 @@ export function mountRouting(ctx,meter,auto) {
     if (!r) {r={agent,meter,turn,claims:0,domain:null,removed:0,mcp:0,omittedSections:0,tools:[],skills:[],extra:new Set()};sessions.set(agent.session,r)}
     release(r)
     try {
+      if(r.checkId && message.id===r.checkId && message.source?.kind==="context-router-check") {
+        r.claims=1;capture(r);return
+      }
       const selection=agent.model?.current()
       const follow=followUp(message)
       const allowed=++r.claims===1 && selection?.provider && selection?.model && !r.expanded
-      const {text,domain,independent}=allowed && !follow ? requestRoute([message]) : {text:"",domain:null}
+      const {text,domain,independent,contextual,supplied,boundedRecap}=allowed && !follow ? nativeRecall(agent,message)??requestRoute([message]) : {text:"",domain:null}
       const linked=allowed && !independent && (follow || dependency(text,domain))
       const last=!linked ? null : earlierTurn(text) ? resume(agent.session,1) : previous.get(agent.session)??resume(agent.session)
       const inherited=last && last.domain!=="chat" ? last : null
       r.exporting=follow ? !!inherited?.exporting :
         /导出|另存|保存为|生成|做成|整理成|汇总成|转成|输出为|制成|\b(?:export|create|save as|turn .{0,24} into|convert .{0,24} to)\b/i.test(text)
       r.domain=follow ? last?.domain??null : [...new Set([inherited?.domain,domain].filter(Boolean).flatMap(id=>id.split("+")))].join("+")||null
+      // A filename-only reply still requires a successful export. Do not
+      // restrict the host's delivery tool or carry the preference forward.
+      r.boundedRecap=!!boundedRecap && r.domain==="chat"
+      r.supplied=!!supplied
+      r.filenameOnly=!!(r.exporting && text && !follow &&
+        /(?:^|[，。；,;.!！]\s*)(?:(?:只|仅)(?:需|要)?(?:告诉我|返回|回复|输出|提供)(?:生成的|导出的|实际的)?文件名|(?:only (?:return|give me|reply with)|reply only with) (?:the )?(?:file ?name)|(?:return |reply with )?(?:the )?file ?name only)[。！.!]?\s*$/i.test(text) &&
+        !/交付|发送|发给|发我|传给|传我|上传|提供文件|附上|附带|附件|下载|链接|分享|展示|提交|呈现|交给|交还|\b(?:present|send|attach|share|deliver|download|link|upload)\b/i.test(text))
+      r.existingFile=!!(text && !follow && !/技能|指南|[$@]|\b(?:skill|guide)s?\b/i.test(text) &&
+        /(?:刚才|之前|上面|已有|现有|已生成|刚生成|\b(?:existing|previous|already created)\b)/i.test(text) &&
+        /交付|提供下载|\bpresent\b/i.test(text) &&
+        /(?:不要|不用|无需|别)重(?:新)?(?:做|建|导出|生成)|\b(?:without|do not|don't) (?:re-?)?(?:creat|generat|export)/i.test(text))
+      r.sdkOrder=inherited?.sdkOrder
       r.tools=inherited?.tools.slice()??[]
       r.skills=inherited?.skills.slice()??[]
       r.extra=new Set(inherited?.extra)
       r.skip=!allowed
+      const explicitRead=allowed && !follow && !inherited ? readIntent(domain,text) : null
+      r.read=explicitRead
+      r.linkedTools=inherited ? new Set(inherited.tools) : null
+      r.sheetExport=domain?.split("+").includes("spreadsheet") && r.exporting && /导出|整理成|保存为|\bexport\b/i.test(text) &&
+        !/图|转换|日历|分红|另|同时|顺便|并且|对比|比较|调用|技能|插件|chart|convert|calendar|dividend|mcp__|[$@]/i.test(text)
+      if(domain==="mail" && /(?:按|根据|比).{0,15}邮件.{0,10}(?:人数|里|中)|人数比.{0,12}邮件/.test(text) &&
+        /算|合计|总共/.test(text) && !/查|发|回信|改邮件|写|新建|草稿|标记|删除|转|归档|调用|使用|插件|技能|同时|另外|mcp__|[$@]/.test(text)) r.read="search"
+      r.attempted=false;r.skillCall=null;r.blocked=false;r.mayCheck=!!explicitRead
+      r.lookup=null;r.answered=false;r.confirmed=false;r.outer=null
+      r.continuing=!!(contextual && /(?:以后|今后|接下来|之后|后续)(?:我|我们)?(?:再)?(?:提到|提及|说到|都会用到|都指)|在(?:本次|这次|这个)对话中/.test(text))
+      const recent=previous.get(agent.session)
+      r.previousOrder=recent?.sdkOrder
+      // Only annotate refreshes or an explicit switch back to a known source.
+      r.returnRead=!!(explicitRead && /重新|已(?:经)?更新|已刷新|有变动|切换到|切回|回到|refresh|recheck|switch back to/i.test(text) && recent?.domain && !recent.domain.split("+").includes(domain) &&
+        !/重载|重新加载|重读|切换账号|新会话|忽略|不用之前|reload|reset/i.test(text))
+      const refersBack=/(?:这只|该股|同一只|该封|这封|当地|该地|这篇|该篇|同一篇)/.test(text)
+      const sameSubject=domain && domain===recent?.domain && refersBack
+      r.narrowFollow=!!(explicitRead && refersBack && recent?.exporting &&
+        recent.domain?.split("+").includes(domain) &&
+        !/换(?:一?个)?(?:话题|任务)|新话题|忽略|独立|不相关|全新|仅|只用/.test(text))
+      r.gap=!!(allowed && !earlierTurn(text) && recent?.unverified &&
+        (linked || sameSubject || contextual && /刚才|上一轮|上述|上面|之前的|前面的|根据前文/.test(text)) &&
+        !/换(?:一?个)?(?:话题|任务)|新话题|忽略|不相关|独立/.test(text))
+      r.missedRead=r.gap ? recent?.missedRead : null
+      // Returning to a cited source after a topic switch is not a new lookup.
+      // Use the visible chain, not hidden branches or compacted-away turns.
+      const cited=domain && !explicitRead &&
+        /刚才|此前|之前|上一|上面|再改|重新算|根据|按.{0,12}(?:邮件|笔记|股价|行情)|比.{0,12}邮件|earlier|previous/i.test(text) &&
+        !/换个|忽略|新话题|独立|全新|从头|不相关/.test(text)
+      if(cited && gaps.get(agent.session)?.some(x=>turn>x.turn && turn-x.turn<=8 &&
+        domain.split("+").includes(x.domain) && agent.session.surface?.nodes?.includes(x.anchor))) r.gap=true
+      // One verified, narrow read may remain available for its immediate
+      // calculation. Avoid switching away and back; never carry a write.
+      const related=contextual && recent?.read && !recent.unverified &&
+        /上面|上述|刚才|[这那](?:两|几|些|三|四|\d+)(?:项|笔|组|场)/.test(text) &&
+        /合计|一共|总共|还剩/.test(text) &&
+        !/换个|新话题|不用|不要|无需|不必|只用|仅用|根据前文/.test(text)
+      // A receipt is evidence only on its visible branch. No cached answer,
+      // query argument or result content is used to satisfy a new request.
+      r.menuReceipt=recent?.read && !recent.unverified && recent.receipt!=null &&
+        agent.session.surface?.nodes?.includes(recent.receipt) ? recent.receipt : null
+      r.reuse=!!(related && !r.gap && r.menuReceipt!=null &&
+        !/重新|再查|更新|复核|核实|最新|实时|换算汇率|refresh|recheck|latest/i.test(text))
+      if(related) {
+        r.read=recent.read;r.domain=recent.domain;r.tools=recent.tools.slice();r.skills=recent.skills.slice()
+      }
+      if(r.gap && domain==="chat" && !/不用|无需|不必|仅用|只用|根据前文|根据上文/.test(text)) {
+        r.domain=recent.domain;r.tools=recent.tools.slice();r.skills=recent.skills.slice()
+      }
+      if(r.existingFile && !follow && !r.gap && (!r.domain || r.domain==="spreadsheet") &&
+         handoffOnly(text)) r.handoff=sheets.get(agent.session)
       capture(r,text)
+      // Only close a self-contained restatement already vetted by localAnswer.
+      // Do not change the visible tool schema or carry this into the next turn.
+      r.restate=!!(allowed && !follow && contextual && !r.gap && !r.extra.size &&
+        r.estimateMode==="native" && r.plan?.active && r.domain==="chat" && !r.tools.length &&
+        /^[^？?！!;；\n]{8,200}。(?:请|先|只|仅)?用一句话(?:确认|复述|概括)(?:一下)?(?:代号|项目名|名称|标题|地点|时间|场地|地址|日期|主题|人数)(?:[、和与及](?:代号|项目名|名称|标题|地点|时间|场地|地址|日期|主题|人数)){0,4}[。！!]?$/u.test(text) &&
+        !/是否|可否|能否|空闲|空余|可用|预约|预订|待定|尚未|还没|帮我|替我|预留|订好|通知|确认一下有没有|核实|核对|核验|验证|发给|发送|转达|联系|登记|记入|订下|订个|预定一下|请预定|代订|需要|提醒/.test(text))
+      if(r.filenameOnly && r.plan?.sheetTool)
+        r.sheet={name:r.plan.sheetTool,programs:new Map()}
+      if(r.existingFile && !/\.xlsx?\b|\.xlsm\b|[\\/]|上上|更早|第[一二三\d]|\bfirst\b/i.test(text)) {
+        const last=sheets.get(agent.session), nodes=agent.session.surface?.nodes
+        r.missingFile=last && turn>last.turn && turn-last.turn<=8 && nodes?.includes(last.anchor) &&
+          (last.receipt==null || !nodes.includes(last.receipt))
+      }
+      if(!related && r.plan && r.tools.length && (explicitRead || /^(?:mail|notes|finance|weather)$/.test(domain) &&
+        /查|搜索|检索|获取|搜一下|\b(?:lookup|look up|search|fetch|find)\b/i.test(text) &&
+        !/发送|修改|删除|发布|保存|导出|下单|\b(?:send|delete|save|update)\b/i.test(text))) {
+        r.lookup=new Set();r.outer=new Set()
+      }
+      r.carryGap=!!(r.gap && r.lookup && recent?.unverified===1)
     } catch { r.domain=null;r.removed=0;r.skip=true;release(r) }
   })
   ctx.on("system-prompt/assemble",async (_,context,next)=>{
@@ -606,20 +1310,68 @@ export function mountRouting(ctx,meter,auto) {
     const r=current(context?.agent)
     try {
       const bundles=ctx.get?.("profileContext")?.startedBundles ?? []
-      return routePresentation(a,r,bundles)
+      const routed=routePresentation(a,r,bundles)
+      return context?.session ? incrementalPresentation(routed,r?.plan?.active && r.estimateMode==="ptc") : routed
     } catch {return a}
   },{prepend:true})
-  ctx.on("agent/pre-step",async ({agent,turn,messages},next)=>{
+  ctx.on("agent/pre-step",async ({agent,turn,step,messages,signal},next)=>{
     const r=current(agent)
     release(r) // Both ToolStep and PTC bindings have now been pinned.
     const decision=await next()
     if (!r || r.skip || r.turn!==turn) return decision
-    try {return routeCatalog(decision,r,messages)} catch {return decision}
+    try {
+      // Charge the turn-local hint before routeCatalog takes its snapshot.
+      const initial=step===1 && !r.expanded && r.plan?.active && decision?.kind==="enter" &&
+        messages?.length===1 && messages[0].source?.kind==="user"
+      const ptc=r.estimateMode==="ptc"
+      let hint=null
+      if(initial && r.missingFile) hint=meter?.missingFile?.()
+      else if(step>1 && ptc && r.parseFailed && !r.repairUsed && !r.noRepair && !r.confirmed &&
+        !r.expanded && !r.skip && !r.gap && !r.extra.size && !messages?.length &&
+        decision?.kind==="enter" && /^[a-zA-Z_][a-zA-Z0-9_.-]{0,95}$/.test(r.plan?.target??"")) {
+        r.repairUsed=true
+        hint=meter?.readError?.(r.plan.target)
+      } else if(initial && r.filenameOnly) {
+        const again=(ptc || r.plan.exportField) && !r.supplied && r.exportBinding &&
+          priorExport(agent.session,sheets.get(agent.session),r.exportBinding,turn,ptc)
+        hint=meter?.filename?.(r.supplied,ptc,r.exportBinding,again,r.plan.exportField)
+      } else if(initial && r.boundedRecap && !r.gap && !r.extra.size) hint=meter?.recap?.()
+      else if(initial && r.reuse) hint=meter?.reuse?.()
+      const charge=hint=>{
+        const cost=estimate(r,m=>m.message(hint))
+        r.sectionEstimate=cost==null || r.sectionEstimate==null ? null : r.sectionEstimate-cost
+      }
+      if(hint) charge(hint)
+      const routed=routeCatalog(decision,r,messages)
+      if(initial && ptc && !r.existingFile && !r.reuse &&
+         ((!hint && !r.exporting) || (r.filenameOnly && r.sheetExport && !r.missingFile))) {
+        let skill
+        try {skill=await admitSkill(r,routed,signal)} catch { /* keep normal skill loading */ }
+        if(skill && !signal.aborted && current(agent)===r) {
+          charge(skill)
+          const menu=routed.messages.find(m=>m.source.kind==="skill-catalog")
+          menu.source.routerStep=counts(r)
+          return {...routed,messages:hint ? [...routed.messages,skill,hint] : [...routed.messages,skill]}
+        }
+      }
+      // A fresh catalog is authoritative. Only annotate an unchanged shortlist.
+      if(initial && !hint && meter?.resumeRead && r.returnRead && r.plan?.target && !r.gap && !r.extra.size &&
+        r.skills.length===1 && r.visibleSkills?.has(r.skills[0]) &&
+        decision.messages.some(m=>m.source?.kind==="skill-catalog" && !m.source.incomplete) &&
+        !routed.messages.some(m=>m.source?.kind==="skill-catalog") &&
+        !messages[0].content?.some(b=>b.type==="text" && b.text?.toLowerCase().includes(r.skills[0].toLowerCase())) &&
+        visibleLoad(agent.session,r.skills[0])) {
+        hint=meter.resumeRead(r.skills[0])
+        if(hint) charge(hint)
+      }
+      return hint ? {...routed,messages:[...routed.messages,hint]} : routed
+    } catch {return decision}
   },{prepend:true})
   ctx.on("session/event",(session,event)=>{
     const r=sessions.get(session)
     if (!r) return
-    try {notice(r,event)} catch { /* malformed optional hint */ }
+    if(event.type==="user/message" && event.data?.source?.kind==="user") r.anchor=event.seq
+    try {observeSheet(r,event);observeLookup(r,event);notice(r,event)} catch { /* malformed optional hint */ }
     if (event.type==="step/start") metricsByStep.set(event,counts(r))
     if (event.type==="step/end") {
       if(auto && !r.skip && !r.expanded && r.claims===1) {
@@ -629,7 +1381,24 @@ export function mountRouting(ctx,meter,auto) {
     }
     if (event.type==="turn/end" || event.type==="turn/start") end(r)
   },{prepend:true})
-  for(const name of ["agent/disposed","agent/error","agent/turn-stopping"]) ctx.on(name,({agent})=>end(current(agent)))
+  // One host-native context correction, only for a wholly omitted read.
+  // Never invoke a tool, retry an attempted operation or override approval.
+  ctx.on("agent/turn-stopping",({agent,turn,signal})=>{
+    const r=current(agent)
+    if(!r || r.turn!==turn || r.skip || r.expanded || !r.lookup || !r.answered ||
+       !r.mayCheck || !r.plan?.target || r.confirmed || r.blocked || r.attempted || (r.skillCall && !r.skillCall.done) || r.checkId ||
+       signal?.aborted || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length ||
+       !agent.inject || !meter?.reminder) return end(r)
+    try {
+      if(!/^[a-zA-Z_][a-zA-Z0-9_.-]{0,95}$/.test(r.plan.target)) return end(r)
+      const msg=meter.reminder(r.estimateMode==="ptc",r.plan.target,!!r.skillCall?.done)
+      if(!msg.id) return end(r)
+      r.checkedName=r.plan.target
+      r.checkId=msg.id
+      agent.inject(msg)
+    } catch {end(r)}
+  })
+  for(const name of ["agent/disposed","agent/error"]) ctx.on(name,({agent})=>end(current(agent)))
   ctx.on("agent/status",({agent,status})=>{if(status==="idle")end(current(agent))})
   ctx.effect(()=>()=>{for(const r of sessions.values())end(r)},"context-router: release scopes")
 }

@@ -1,6 +1,52 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {filterCatalogDecision,selectSkillEntries} from "../catalog-filter.js"
+import {filterCatalogDecision,selectSkillEntries,primaryDomain,domainFor} from "../catalog-filter.js"
+
+test("history-only questions can switch domains without activating their tools",()=>{
+  for (const q of ["仅按前文回答，股票价格和昨收分别是多少？","只根据上文：邮件里说了什么？","只依据本次对话，思源笔记的编号是什么？"])
+    assert.equal(domainFor([user(q)]),"chat",q)
+  for (const q of ["请查邮件里的电话是多少？","只按上文回答，天气是多少？另外请查南京天气",
+    "仅用对话记录，股价是多少？并导出 Excel","只根据前文，调用天气工具查看现在几度？",
+    "只按上文回答，使用 $stock 后的结果是多少？","只用前文回答，重新读取邮件是多少人？"])
+    assert.notEqual(domainFor([user(q)]),"chat",q)
+})
+
+test("primary domain follows registry precedence independently of token order",()=>{
+  for(const name of ["mcp__mail__weather","weather-mail","mail-天气","天气_邮件"]) {
+    assert.equal(primaryDomain(name),"weather")
+  }
+  assert.equal(primaryDomain("siyuan_Mail"),"mail")
+  assert.equal(primaryDomain("unclassified_addon"),undefined)
+})
+
+test("confirmed quote rows are spreadsheet inputs only when all requested fields are present",()=>{
+  const classify=q=>domainFor([user(q)])
+  const table="将以下已确认的行情数据整理成 Excel，包含股票代码、现价和昨收。ABC 现价 42.15 USD，昨收 40.50 USD"
+  const second="；600001.SH 现价 8.30 元，昨收 8.00 元"
+  assert.equal(classify(table+second+"。只回复文件名。"),"spreadsheet")
+  assert.equal(classify("把已知股价导出为 CSV：HK 最高价 21.3，最低价 18.4。"),"spreadsheet")
+  for(const text of [table+"，请核实",table+"，并发给同事",table+"。再查最新股价",
+    table.replace("40.50 USD","待查询"),table.replace("已确认","需确认"),
+    table+"；XYZ 现价 44",table+"。使用 $finance",table.replace("现价和昨收","现价、昨收和成交量"),
+    "先查股价再导出为 Excel","把上面的股票行情整理成 Excel。只回复文件名。"])
+    assert.notEqual(classify(text),"spreadsheet",text)
+})
+
+test("venue restatements do not cover booking or verification requests",()=>{
+  const classify=q=>domainFor([user(q)])
+  const location="我们周五有个分享会，代号晨星，预定北楼 602，时间下午三点。请用一句话确认代号和地点。"
+  assert.equal(classify(location),"chat")
+  for(const action of ["请帮我预定","预订","核实是否可用后预定","请预定","查日程再预定","需要预定"])
+    assert.notEqual(classify(location.replace("预定",action)),"chat",action)
+  assert.notEqual(classify("请预订会议室，然后用一句话确认地点。"),"chat")
+})
+
+test("closing recaps leave explicit sources and side effects available",()=>{
+  const request="根据上文给我一份交接摘要，列出人数和预算"
+  assert.equal(domainFor([user(request)]),"chat")
+  for(const addition of ["并发邮件","并写入笔记","，请查询最新人数","，导出为 Excel","，同步到日程","，用工具核实","，保存到文件"])
+    assert.notEqual(domainFor([user(request+addition)]),"chat",addition)
+})
 
 const entries = [
   {name:"dsh-doc",description:"Read DSH extension docs."},
