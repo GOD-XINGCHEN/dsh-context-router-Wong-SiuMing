@@ -29,6 +29,21 @@ Four independent 28-turn conversations per mode and build. Each included correct
 - Against RC7 in the same batch, cumulative Standard time fell from 156.55 to 148.73 seconds. PTC rose from 143.41 to 146.20 seconds with 0.61% more input under the same PTC routing logic. Each RC9 mode completed 68 required operations and presented 20 first-use skills in full without rereading. Results vary by model, language and catalog.
 - 离线验证 / Offline checks · 131 public tests, 84 labeled routing tasks, all 273 required capabilities retained, six full fallbacks. Both host modes checked on DSH 0.3.0-rc.5. Earlier versions and shorter tasks below use different protocols.
 
+## GPT-6.3 Astra · v0.16.2 RC5 → RC6
+
+这是切换到 DeepSeek Flash 之前最后一组 Astra 长对话记录。两版均已启用路由，每种模式各跑 3 组独立的 16 轮对话，逐轮交替先后顺序。使用 DSH 0.3.0-rc.5、48 个模拟业务工具和 20 项模拟技能。表中降幅以 RC5 的总输入为基准，包含历史与缓存读取。
+
+This was the last Astra run before switching to DeepSeek Flash. Both builds used routing. Each ran three independent 16-turn conversations per mode, alternating order each turn, with DSH 0.3.0-rc.5, 48 simulated tools and 20 simulated skills. Reductions are relative to RC5 input, including history and cache reads.
+
+| 模式 / Mode | RC5 | RC6 | 少用 / Fewer tokens | 降幅 / Reduction | 缓存命中 / Hit rate | 请求 / Requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 245,722 | 229,746 | 15,976 | 6.50% | 84.39% → 86.58% | 98 → 90 |
+| PTC | 1,765,340 | 1,446,123 | 319,217 | 18.08% | 76.83% → 84.66% | 127 → 93 |
+
+两版在每种模式下均通过 48/48 轮和 24/24 次指定操作。RC6 的 PTC 记录了 3 次异常调用。该组未测全量加载，任务与轮数也不同于上方的 Flash 测试，不能用两图的降幅比较模型优劣。
+
+Both builds passed 48/48 turns and 24/24 required operations per mode. RC6 recorded three anomalous calls in PTC. There was no full-catalog arm. Tasks and turn counts differed from the Flash run above, so the percentages do not rank the models.
+
 ## 0.15.0 · Release checks
 
 | Host | Runtime | Standard | PTC |

@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="492" viewBox="0 0 1120 492" role="img" aria-labelledby="title desc">
+<title id="title">GPT-6.3 Astra · v0.16.2 RC5 → RC6</title><desc id="desc">GPT-6.3 Astra, 48 turns per mode and build. From 0.16.2 RC5 to RC6, input fell from 245,722 to 229,746 in Standard and from 1,765,340 to 1,446,123 in PTC.</desc>
+<defs><linearGradient id="night" x2="1" y2=".45"><stop stop-color="#090d28"/><stop offset=".56" stop-color="#151945"/><stop offset="1" stop-color="#2c2063"/></linearGradient><radialGradient id="light" cx="97%" cy="108%" r="75%"><stop stop-color="#527fff" stop-opacity=".48"/><stop offset="1" stop-color="#557dff" stop-opacity="0"/></radialGradient><linearGradient id="flow"><stop stop-color="#9681ff"/><stop offset=".48" stop-color="#688eff"/><stop offset="1" stop-color="#8ee0ff"/></linearGradient></defs>
+<rect width="1120" height="492" rx="23" fill="url(#night)"/><rect width="1120" height="492" rx="23" fill="url(#light)"/>
+<g font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
+<text x="40" y="59" fill="white" font-size="31" font-weight="700" text-anchor="start">GPT-6.3 Astra · Input tokens</text>
+<text x="1080" y="56" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">v0.16.2   ·   3 chats × 16 turns per mode</text>
+<path d="M40 90H1080M40 254H1080M40 418H1080" fill="none" stroke="#b2c9ff" stroke-opacity=".22"/>
+<text x="40" y="180" fill="#f8f8ff" font-size="25" font-weight="650" text-anchor="start">Standard</text>
+<text x="268" y="152" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">RC5</text>
+<rect x="288" y="130" width="55" height="30" rx="6" fill="#a5b1dc"/>
+<text x="359" y="153" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">245,722</text>
+<text x="268" y="206" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">RC6</text>
+<rect x="288" y="184" width="52" height="30" rx="6" fill="url(#flow)"/>
+<text x="356" y="207" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">229,746</text>
+<text x="1080" y="173" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−6.50%</text>
+<text x="1080" y="208" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">15,976 fewer tokens</text>
+<text x="40" y="344" fill="#f8f8ff" font-size="25" font-weight="650" text-anchor="start">PTC</text>
+<text x="268" y="316" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">RC5</text>
+<rect x="288" y="294" width="396" height="30" rx="6" fill="#a5b1dc"/>
+<text x="700" y="317" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">1,765,340</text>
+<text x="268" y="370" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">RC6</text>
+<rect x="288" y="348" width="324" height="30" rx="6" fill="url(#flow)"/>
+<text x="628" y="371" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">1,446,123</text>
+<text x="1080" y="337" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−18.08%</text>
+<text x="1080" y="372" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">319,217 fewer tokens</text>
+<text x="40" y="464" fill="#c5ceed" font-size="18" font-weight="500" text-anchor="start">Routing on in both builds   ·   48 simulated tools   ·   20 simulated skills   ·   Includes cache reads</text>
+<text x="1080" y="464" fill="#c5ceed" font-size="18" font-weight="500" text-anchor="end">DSH 0.3.0-rc.5</text>
+</g></svg>
