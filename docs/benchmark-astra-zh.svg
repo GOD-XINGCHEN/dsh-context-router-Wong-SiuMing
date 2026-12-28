@@ -1,29 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="492" viewBox="0 0 1120 492" role="img" aria-labelledby="title desc">
-<title id="title">GPT-6.3 Astra · v0.16.2 RC5 → RC6</title><desc id="desc">GPT-6.3 Astra，0.16.2 RC5 与 RC6 各测 48 轮。标准模式输入从 245,722 降至 229,746，PTC 从 1,765,340 降至 1,446,123。</desc>
+<title id="title">GPT-6.3 Astra · v0.16.2-rc.1</title><desc id="desc">GPT-6.3 Astra，v0.16.2-rc.1 与全量加载对照。标准模式输入从 237,175 降至 106,603，两组均通过 20/20 轮。PTC 从 542,889 降至 134,489，通过轮数从 20/20 降至 15/20。</desc>
 <defs><linearGradient id="night" x2="1" y2=".45"><stop stop-color="#090d28"/><stop offset=".56" stop-color="#151945"/><stop offset="1" stop-color="#2c2063"/></linearGradient><radialGradient id="light" cx="97%" cy="108%" r="75%"><stop stop-color="#527fff" stop-opacity=".48"/><stop offset="1" stop-color="#557dff" stop-opacity="0"/></radialGradient><linearGradient id="flow"><stop stop-color="#9681ff"/><stop offset=".48" stop-color="#688eff"/><stop offset="1" stop-color="#8ee0ff"/></linearGradient></defs>
 <rect width="1120" height="492" rx="23" fill="url(#night)"/><rect width="1120" height="492" rx="23" fill="url(#light)"/>
 <g font-family="Segoe UI, Arial, Microsoft YaHei, PingFang SC, Noto Sans CJK SC, sans-serif">
 <text x="40" y="59" fill="white" font-size="31" font-weight="700" text-anchor="start">GPT-6.3 Astra · 输入 Token</text>
-<text x="1080" y="56" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">v0.16.2   ·   每种模式 3 组 × 16 轮</text>
+<text x="1080" y="56" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">v0.16.2-rc.1   ·   每种模式 1 组 × 20 轮</text>
 <path d="M40 90H1080M40 254H1080M40 418H1080" fill="none" stroke="#b2c9ff" stroke-opacity=".22"/>
 <text x="40" y="180" fill="#f8f8ff" font-size="25" font-weight="650" text-anchor="start">标准模式</text>
-<text x="268" y="152" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">RC5</text>
-<rect x="288" y="130" width="55" height="30" rx="6" fill="#a5b1dc"/>
-<text x="359" y="153" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">245,722</text>
-<text x="268" y="206" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">RC6</text>
-<rect x="288" y="184" width="52" height="30" rx="6" fill="url(#flow)"/>
-<text x="356" y="207" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">229,746</text>
-<text x="1080" y="173" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−6.50%</text>
-<text x="1080" y="208" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">少用 15,976 tokens</text>
+<text x="268" y="152" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">全量加载</text>
+<rect x="288" y="130" width="173" height="30" rx="6" fill="#a5b1dc"/>
+<text x="477" y="153" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">237,175</text>
+<text x="268" y="206" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">按需加载</text>
+<rect x="288" y="184" width="78" height="30" rx="6" fill="url(#flow)"/>
+<text x="382" y="207" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">106,603</text>
+<text x="1080" y="173" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−55.05%</text>
+<text x="1080" y="208" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">少用 130,572 tokens</text>
 <text x="40" y="344" fill="#f8f8ff" font-size="25" font-weight="650" text-anchor="start">PTC 模式</text>
-<text x="268" y="316" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">RC5</text>
+<text x="268" y="316" fill="#c5ceed" font-size="20" font-weight="500" text-anchor="end">全量加载</text>
 <rect x="288" y="294" width="396" height="30" rx="6" fill="#a5b1dc"/>
-<text x="700" y="317" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">1,765,340</text>
-<text x="268" y="370" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">RC6</text>
-<rect x="288" y="348" width="324" height="30" rx="6" fill="url(#flow)"/>
-<text x="628" y="371" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">1,446,123</text>
-<text x="1080" y="337" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−18.08%</text>
-<text x="1080" y="372" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">少用 319,217 tokens</text>
-<text x="40" y="464" fill="#c5ceed" font-size="18" font-weight="500" text-anchor="start">两版均启用路由   ·   48 个模拟工具   ·   20 项模拟技能   ·   含历史与缓存读取</text>
+<text x="700" y="317" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">542,889</text>
+<text x="268" y="370" fill="#92dcff" font-size="20" font-weight="500" text-anchor="end">按需加载</text>
+<rect x="288" y="348" width="98" height="30" rx="6" fill="url(#flow)"/>
+<text x="402" y="371" fill="#f6f9ff" font-size="22" font-weight="650" text-anchor="start">134,489</text>
+<text x="1080" y="337" fill="#92dcff" font-size="42" font-weight="720" text-anchor="end">−75.23%</text>
+<text x="1080" y="372" fill="#c5ceed" font-size="19" font-weight="500" text-anchor="end">少用 408,400 tokens</text>
+<text x="40" y="464" fill="#c5ceed" font-size="18" font-weight="500" text-anchor="start">48 个模拟工具   ·   20 项模拟技能   ·   含历史与缓存读取</text>
 <text x="1080" y="464" fill="#c5ceed" font-size="18" font-weight="500" text-anchor="end">DSH 0.3.0-rc.5</text>
+<text x="40" y="236" fill="#bcd3fa" font-size="17" font-weight="500">通过轮数   ·   20/20 → 20/20</text>
+<text x="40" y="400" fill="#bcd3fa" font-size="17" font-weight="500">通过轮数   ·   20/20 → 15/20</text>
 </g></svg>

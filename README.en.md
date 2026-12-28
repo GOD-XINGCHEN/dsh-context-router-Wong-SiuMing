@@ -82,9 +82,9 @@ Provider input includes history and cache activity. Estimated savings cover omit
 
 ![112 turns per mode. Standard input fell from 1,882,198 to 893,429 tokens. PTC input fell from 1,780,626 to 1,216,983.](docs/benchmark-en.svg)
 
-![GPT-6.3 Astra, 48 turns per mode and build. From 0.16.2 RC5 to RC6, input fell from 245,722 to 229,746 in Standard and from 1,765,340 to 1,446,123 in PTC.](docs/benchmark-astra-en.svg)
+![GPT-6.3 Astra, full catalog vs. v0.16.2-rc.1. Standard input fell from 237,175 to 106,603 with 20/20 turns passed in both runs. PTC input fell from 542,889 to 134,489 with 20/20 vs. 15/20 turns passed.](docs/benchmark-astra-en.svg)
 
-**The charts use different baselines.** DeepSeek Flash compares the full catalog with v0.16.3 routing. The last GPT-6.3 Astra run compared two routed builds of v0.16.2, RC5 and RC6. Tasks and turn counts also differed. Compare reductions within each chart only.
+**GPT-6.3 Astra** last ran against a full catalog with v0.16.2-rc.1. Standard input fell **55.05%** with 20/20 turns passed in both runs. PTC input fell **75.23%**, but the routed run passed 15/20 turns against 20/20 with the full catalog. Builds, tasks and turn counts differed between charts. Compare reductions within each chart only.
 
 **On DeepSeek Flash**, Standard used 988,769 fewer input tokens (52.53%) and PTC used 563,643 fewer (31.65%). Each mode ran four 28-turn conversations covering corrections, topic changes, recall and spreadsheet exports. The routed build passed 112/112 turns per mode without rereading skills.
 
