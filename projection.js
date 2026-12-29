@@ -19,15 +19,25 @@ export function init(header={}) {
 
 // First nonblank text/reasoning delta, never a network-level first byte.
 function firstVisible(stream) {
-  for (const r of stream ?? []) {
-    if (r.type !== "text-chunks" && r.type !== "reasoning-chunks") continue
+  if(!Array.isArray(stream)) return null
+  for (const r of stream) {
+    if (r?.type !== "text-chunks" && r?.type !== "reasoning-chunks") continue
+    if(!Array.isArray(r.texts) || number(r.time0)==null) return null
     let t = r.time0
     for (let i=0;i<r.texts.length;i++) {
+      if (typeof r.texts[i]!=="string" || (i && number(r.dt?.[i-1])==null)) return null
       if (i) t += r.dt[i-1]
       if (r.texts[i].trim()) return number(t)
     }
   }
   return null
+}
+function counters(usage) {
+  const {inputTokens:input,outputTokens:output,cacheReadTokens:cache,cacheWriteTokens:cacheWrite}=usage??{}
+  if([input,output,cache,cacheWrite].some(n=>n!=null && number(n)==null) ||
+     number((input??0)+(cache??0)+(cacheWrite??0))==null)
+    return {input:null,output:null,cache:null,cacheWrite:null}
+  return {input:input??null,output:output??null,cache:cache??null,cacheWrite:cacheWrite??null}
 }
 function observed(s,d,kind) {
   if (d.name === "run_code" && kind === "native") return s
@@ -64,7 +74,8 @@ function fold(s,event) {
         const snap=source.routerStep
         const saved=snap && [snap.removed,snap.mcp,snap.sections].every(x=>number(x)!==null)
           ? {removed:snap.removed,mcp:snap.mcp,sections:snap.sections,domain:null,
-            ...(number(snap.estimatedSaved)!=null?{estimatedSaved:snap.estimatedSaved}:{}),
+            ...(number(snap.estimatedSaved)!=null?{estimatedSaved:snap.estimatedSaved}:
+              number(snap.estimatedAdded)>0?{estimatedAdded:snap.estimatedAdded}:{}),
             ...(validBasis(snap.basis)?{basis:{mode:snap.basis.mode,tools:snap.basis.tools,skills:snap.basis.skills}}:{})} : null
         return {...s,routing:s.routing??saved,skillTotal:number(source.routerTotal) ?? source.entries.length,skills:indexItems(source.entries,"skill"),incomplete:!!source.incomplete}
       }
@@ -100,14 +111,19 @@ function fold(s,event) {
       return {...s,confirmed:confirmed && !d.interrupted,interrupted:!!d.interrupted,conflict:s.conflict || !confirmed || !!d.interrupted,
         firstMs:first == null || s.start == null ? null : number(first-s.start),
         modelMs:s.start == null ? null : number(time-s.start),
-        input:number(d.usage?.inputTokens),output:number(d.usage?.outputTokens),cache:number(d.usage?.cacheReadTokens),cacheWrite:number(d.usage?.cacheWriteTokens)}
+        ...counters(d.usage)}
     }
-    case "tool/call": return {...observed(s,d,"native"),pending:[...s.pending,{id:d.callId,time}]}
+    case "tool/call": {
+      const seen=observed(s,d,"native")
+      if(typeof d.callId!=="string" || number(time)==null) return seen
+      return {...seen,pending:[...s.pending,{id:d.callId,time}]}
+    }
     case "tool/ptc-dispatch": return observed(s,d,"sdk")
     case "tool/result": {
-      const call = s.pending.find(x=>x.id === d.message.source.callId)
+      const call = s.pending.find(x=>x.id === (d.message?.source?.callId??d.message?.toolCallId))
       if (!call) return s
-      return {...s,toolMs:(s.toolMs ?? 0)+Math.max(0,time-call.time),pending:s.pending.filter(x=>x!==call)}
+      const toolMs=number(time)==null || time<call.time ? s.toolMs : number((s.toolMs??0)+(time-call.time))
+      return {...s,toolMs,pending:s.pending.filter(x=>x!==call)}
     }
     case "step/end": {
       const t=s.totals, {score,suggested,p,excluded}=evaluate(s)
@@ -136,18 +152,28 @@ export function reduce(s,event) {
 export function reduceRuntime(s,event) {
   const d=event.data
   if(event.type==="step/start") {
+    if(number(d?.turn)==null || number(d?.step)==null) return {...init(),fault:true,totals:s.totals}
+    if(s.turn!=null && (d?.turn<s.turn || (d?.turn===s.turn && d.step<=s.step))) return s
     const next=reduce(s,event)
     if(next.turn===s.turn && s.turnStats) return next
     return {...next,turnStats:{lastStep:null,steps:0,skipped:0,input:0,read:0,output:0,retries:0}}
   }
+  // Live telemetry does not consume the offline candidate model. User
+  // messages need no second pass over all tools or an extra wire update.
+  if(event.type==="user/message" && d?.source?.kind==="user") return s
+  if((event.type==="assistant/attempt" || event.type==="tool/call" || event.type==="tool/ptc-dispatch" || event.type==="tool/result") &&
+     ((d?.turn!=null && d.turn!==s.turn) || (d?.step!=null && d.step!==s.step))) return s
+  if(event.type==="assistant/message" && (d?.message?.source?.kind!=="model" ||
+     (s.step!=null && s.turnStats?.lastStep===s.step))) return s
   if(event.type!=="step/end") return reduce(s,event)
   const t=s.totals, prev=s.turnStats
   if(!prev || s.step==null || (prev.lastStep!=null && s.step<=prev.lastStep) ||
       (d?.turn!=null && d.turn!==s.turn) || (d?.step!=null && d.step!==s.step)) return s
   const turnStats={...prev,lastStep:s.step,retries:prev.retries+s.retries}
-  if(!s.confirmed || s.conflict || s.interrupted || s.fault || s.input==null)
-    return {...s,pending:[],turnStats:{...turnStats,skipped:prev.skipped+1},totals:{...t,skipped:t.skipped+1}}
   const input=s.input+(s.cache??0)+(s.cacheWrite??0)
+  if(!s.confirmed || s.conflict || s.interrupted || s.fault || s.input==null ||
+     number((t.inputTokens??0)+input)==null || number((prev.output??0)+(s.output??0))==null)
+    return {...s,pending:[],turnStats:{...turnStats,skipped:prev.skipped+1},totals:{...t,skipped:t.skipped+1}}
   // DSH reports cache reads and writes separately from ordinary input.
   // A missing counter is not evidence for a zero hit rate.
   turnStats.steps++
@@ -178,7 +204,7 @@ function estimateView(s,mode,observations,auto) {
   const r=s.routing
   if(!r) return {routing:null}
   if(!s.route || s.conflict || s.interrupted || s.fault || (r.basis && r.basis.mode!==mode))
-    return {routing:{...r,estimatedSaved:null}}
+    return {routing:{...r,estimatedSaved:null,estimatedAdded:null}}
   if(!r.estimatedSaved) return {routing:r}
   const fallback={routing:r,calibration:{samples:0,confidence:"low",...(auto?{source:"learning"}:{})}}
   const b=r.basis
@@ -197,6 +223,7 @@ function estimateView(s,mode,observations,auto) {
   const base=b.tools+b.skills, extra=r.estimatedSaved-base
   const project=rate=>Math.round(base*rate+extra)
   const n=rates.length, median=(rates[(n-1)>>1]+rates[n>>1])/2
+  if(number(project(rates[n-1]))==null) return fallback
   const spread=rates[n-1]>rates[0]*1.2
   const calibration={samples:n,confidence:n>=2 && !spread && extra<=base/10?"medium":"low"}
   if(rates===recent) calibration.source="auto"
@@ -211,12 +238,14 @@ export function runtimeView(s,observations=[],auto=null) {
   const skills=tools.some(t=>t.name==="skill")?s.skills:[]
   const used=new Set(s.actual)
   const items=[...tools,...skills].map(x=>({...x,used:used.has(x.kind+":"+x.name)}))
+  const attributed=s.confirmed && !s.conflict && !s.interrupted && !s.fault
   return {...estimateView(s,mode,observations,auto),turnStats:s.turnStats,skillTotal:s.skillTotal,provider:s.route?.provider??null,model:s.route?.model??null,
     window:s.conflict||s.fault?null:s.window,mode,tools:ptc&&!s.sdk?null:tools.length,skills:skills.length,items,
     untracked:used.has("unknown"),lastMiss:null,totals:s.totals,confirmed:s.confirmed&&!s.conflict,
     routeState:s.interrupted?"interrupted":s.conflict?"conflict":s.confirmed?"confirmed":s.carried?"carried":"pending",
-    input:s.input,output:s.output,cache:s.cache,cacheWrite:s.cacheWrite,
-    inputTotal:s.input==null?null:s.input+(s.cache??0)+(s.cacheWrite??0),
+    input:attributed?s.input:null,output:attributed?s.output:null,
+    cache:attributed?s.cache:null,cacheWrite:attributed?s.cacheWrite:null,
+    inputTotal:!attributed || s.input==null?null:s.input+(s.cache??0)+(s.cacheWrite??0),
     firstMs:s.firstMs,modelMs:s.modelMs,toolMs:s.toolMs,retries:s.retries}
 }
 function evaluate(s) {

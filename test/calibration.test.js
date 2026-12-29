@@ -82,3 +82,69 @@ test("profile cache only saves completed numeric pairs with hashed keys and igno
   await writeFile(file,"{")
   assert.deepEqual(rows(await localCalibration(dir,meter)),[])
 })
+
+test("matched controls minimize worst normalized imbalance, independent of order or observed saving",async()=>{
+  for(const reverse of [false,true]) for(const dimension of ["prompt","catalog","tools"]) {
+    const auto=await localCalibration(null,{
+      ...meter,declared:tools=>100*tools.length+(tools[0].offset??0)
+    })
+    const distant=e=>{
+      if(dimension==="prompt") e[1].data.content[0].text+="x".repeat(10)
+      if(dimension==="catalog") e[2].data.content[0].text+="xxx"
+      if(dimension==="tools") e[3].data.header.tools[0].offset=5
+      e[5].data.usage.inputTokens+=240
+    }
+    for(const edit of reverse?[distant,undefined]:[undefined,distant]) observe(auto,false,edit)
+    observe(auto,true)
+    assert.deepEqual(rows(auto),[[2,1,200,100,500]],dimension)
+    observe(auto,true)
+    assert.equal(rows(auto)[1][4],740,"consume a control only once")
+  }
+})
+
+test("unknown windows and invalid metering cannot calibrate a request",async()=>{
+  for(const edit of [
+    e=>delete e[4].data.contextWindow,e=>e[4].data.contextWindow=-1,
+    e=>e[5].data.usage.cacheReadTokens=Number.MAX_SAFE_INTEGER,
+    e=>e[5].data.usage.inputTokens=1.5,
+    e=>e[3].data.header.tools[0].name="",
+    e=>e[5].data.message.content=null,
+    e=>e.push(e.splice(3,1)[0]),
+    e=>e.push(e.splice(4,1)[0]),
+    e=>e.push(e.splice(1,1)[0]),
+    e=>e[2].data.content[0].text="bad-meter"
+  ]) {
+    const auto=await localCalibration(null,{...meter,message:m=>m.content[0].text==="bad-meter"?-1:meter.message(m)})
+    observe(auto,false,edit)
+    observe(auto,true,edit)
+    assert.deepEqual(rows(auto),[],String(edit))
+  }
+})
+
+test("invalid cache rows never displace a valid pair, and timestamps order the current window",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"_tmp_router-"))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const file=join(dir,"data","dsh-context-router","calibration-v1.json")
+  const auto=await localCalibration(dir,meter)
+  observe(auto,false)
+  observe(auto,true)
+  await auto.flush()
+  const [sample]=JSON.parse(await readFile(file,"utf8"))
+  const valid=Array.from({length:25},(_,i)=>({...sample,time:sample.time-1000+i,row:[2,1,200,100,400+i]}))
+  const invalid={...sample,row:[2,1,Number.MAX_SAFE_INTEGER,100,999]}
+  await writeFile(file,JSON.stringify([...valid.reverse(),invalid]))
+  const restored=await localCalibration(dir,meter)
+  assert.deepEqual(rows(restored).map(r=>r[4]),Array.from({length:24},(_,i)=>401+i))
+})
+
+test("a tie uses the latest control, and an invalid outcome never selects a second control",async()=>{
+  for(const value of [945,0]) {
+    const auto=await localCalibration(null,meter)
+    observe(auto,false)
+    observe(auto,false,e=>e[5].data.usage.inputTokens=value)
+    observe(auto,true)
+    assert.deepEqual(rows(auto),value?[[2,1,200,100,545]]:[])
+    observe(auto,true)
+    assert.deepEqual(rows(auto).at(-1),[2,1,200,100,500])
+  }
+})

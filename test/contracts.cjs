@@ -61,7 +61,7 @@ function declarations(mod,ctx){
   for(const [label,suite] of Object.entries({cases,holdout,audit,cross,final,fresh,unseen}))for(const window of [65536,8192]){
     const result=runExperiment(schemas,render,suite,window)
     assert(result.candidate<result.full);assert(!result.reasons.invalid && !result.reasons.drift)
-    if(suite!==unseen)assert.equal(result.missed,0)
+    assert.equal(result.missed,0,JSON.stringify(result.failures))
     bench.push({label,...result})
   }
   const prefix=prefixExperiment(schemas,render,8192)

@@ -8,11 +8,11 @@
 
 标准和 PTC 模式均保留 DSH 的权限确认，PTC 固定工具不变。任务不明确时可能保留全量，漏选时模型可通过 `context_router_expand` 补充工具。
 
-**v0.16.3** 在标准模式下识别“只凭聊天记录回答”这类追问。换一种说法回顾行情、邮件和笔记时，可复用相同的工具声明。明确只需复述已给信息时，会拦截误扩展。PTC 在符合条件时直接加载唯一匹配的技能，省去单独读取技能的模型请求。
+**v0.16.4** 复用查询前核对当前对话分支的调用和回执。点名补充 MCP 工具时，一并保留所需的连接工具。面板区分预计节省和新增开销，自动校准优先选择输入条件最接近的对照。
 
 ## 安装
 
-**版本** 0.16.3 · **适用 DSH** 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1
+**源码版本** 0.16.4 · **适用 DSH** 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1
 
 ### 1. 初始化独立的 Web 配置
 
@@ -24,10 +24,10 @@ dsh --profile router-demo-fresh --from-default-profile web --dump-default-config
 
 ### 2. 选择一种安装方式
 
-下载[安装包](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.16.3/dsh-context-router-0.16.3.tgz)，在下载目录执行以下命令。
+下载[最新正式版安装包](https://github.com/Wong-SiuMing/dsh-context-router/releases/latest/download/dsh-context-router.tgz)，在下载目录执行以下命令。正式版可能与主分支版本不同。
 
 ```sh
-dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.16.3.tgz
+dsh plugin --profile router-demo-fresh add ./dsh-context-router.tgz
 ```
 
 或者从源码安装。在项目根目录使用与 DSH 匹配的 Node.js 版本运行以下命令。

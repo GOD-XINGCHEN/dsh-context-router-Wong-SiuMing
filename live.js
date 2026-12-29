@@ -1,6 +1,7 @@
 // Conservative native request gate. It never stores message text; text is
 // inspected synchronously and discarded after deciding whether to arm a mask.
 import {isDeepStrictEqual} from "node:util"
+import {sdkIndex} from "./router.js"
 import {selectToolEntries} from "./catalog-filter.js"
 const invocation = /^(?:使用|调用|请使用|use|call)\s+([A-Za-z0-9_.-]+)(?:\s+(?:工具|tool))?[。.!！]?\s*$/i
 
@@ -134,11 +135,29 @@ const resources=new Set(["list_mcp_resources","list_mcp_resource_templates","rea
 const serverOf=name=>/^mcp__(.+?)__/.exec(name)?.[1]
 const singleBinding=/^(?:(?:请)?(?:用|调用|使用)\s*|(?:use|call)\s+)?(mcp__[\w.-]+?__[\w.-]+?)(?:\s*工具|\s+tool)?[。.!！]?\s*$/i
 const lifecycle=/(?:^|[-_.])(?:init|initialize|setup|start|stop|open|close|connect|disconnect|login|logout|session|teardown|shutdown|authenticate)(?:$|[-_.])/i
+// Only unambiguous connection/session operations follow a single
+// binding. Words like “open” and “close” also occur in business actions.
+const connectionName=/^(?:(?:session|connection|server|client|service|transport|mcp)[-_.])?(?:init|initialize|setup|start|stop|open|close|connect|disconnect|login|logout|session|teardown|shutdown|authenticate)(?:[-_.](?:session|connection|server|client|service|transport|status))?$/i
 const systemName=/(?:^|[-_:])(?:security|safety|guard|policy|approval|permissions?|sandbox|rules?|instructions|identity|auth|privacy|system|optimizer)(?:$|[-_:])/i
+
+// Only immutable facts about a name are reused. An entry can be renamed
+// in place. Never cache selected sets, session visibility or query text.
+const toolFacts=new WeakMap()
+function facts(entry) {
+  const name=entry.name
+  let fact=toolFacts.get(entry)
+  if(fact?.name===name) return fact
+  const server=serverOf(name)
+  const operation=server && name.slice(server.length+7)
+  fact={name,server,optional:!fixed.has(name) && !resources.has(name) && !systemName.test(name),
+    helper:!!operation && connectionName.test(operation)}
+  toolFacts.set(entry,fact)
+  return fact
+}
 
 export function toolPlan(entries,domain,text="",prior=[],extraNames=new Set()) {
   const domains=new Set(domain?.split("+"))
-  const extra=entries.filter(e=>!fixed.has(e.name) && !resources.has(e.name) && !systemName.test(e.name))
+  const extra=entries.filter(e=>facts(e).optional)
   if(domain==="chat" && !prior.length && !extraNames.size) {
     const deny=new Set(extra.map(e=>e.name))
     for(const t of entries) if(resources.has(t.name)) deny.add(t.name)
@@ -150,37 +169,40 @@ export function toolPlan(entries,domain,text="",prior=[],extraNames=new Set()) {
   const exact=candidates.length===1 && candidates[0]
   const matched=exact ? new Set([exact.name]) : indexMatches(extra,domain,text).matched
   const carried=new Set(prior)
-  if(carried.size) for(const t of extra) if(carried.has(t.name) && !serverOf(t.name)) matched.add(t.name)
-  const explicitServers=new Set([...text.matchAll(/mcp__([\w.-]+?)__[\w.-]+/g)].map(x=>x[1]))
+  if(carried.size) for(const t of extra) if(carried.has(t.name) && !facts(t).server) matched.add(t.name)
+  const explicitServers=new Set([...text.matchAll(/mcp__([\w.-]+?)__[\w.-]+/gi)].map(x=>x[1].toLowerCase()))
   const servers=new Set(), groups=new Set(), owners=new Map()
+  const normalized=text.toLowerCase()
   for(const t of extra) {
-    const server=serverOf(t.name)
+    const {server}=facts(t)
     if (!server) continue
     if (explicitServers.size && !explicitServers.has(server.toLowerCase()) && !carried.has(t.name)) {matched.delete(t.name);continue}
-    if(!owners.has(server)) owners.set(server,{
-      owner:primaryDomain(server),
-      named:!!text && !exact && domain!=="chat" && hasCue(text,server.toLowerCase())
-    })
-    const {owner,named}=owners.get(server)
-    if (!named && domain && owner && !domains.has(owner) && !domains.has("dsh-plugin") && !carried.has(t.name)) matched.delete(t.name)
+    if(!owners.has(server)) {
+      const key=server.toLowerCase()
+      const named=!exact && domain!=="chat" && normalized.includes(key) && hasCue(text,key)
+      owners.set(server,{named})
+    }
+    const info=owners.get(server), named=info.named
+    if (!named && domain && matched.has(t.name) && !domains.has("dsh-plugin") && !carried.has(t.name)) {
+      if(!("owner" in info)) info.owner=primaryDomain(server)
+      if(info.owner && !domains.has(info.owner)) matched.delete(t.name)
+    }
     if (named || matched.has(t.name)) {
       servers.add(server)
       if(!binding || !exact) groups.add(server)
     }
     if(carried.has(t.name)) {matched.add(t.name);servers.add(server)}
   }
-  // A bare, unique binding needs no sibling operations. Keep lifecycle helpers
-  // and carry the same subset on later steps. Broad tasks still use groups.
-  for(const t of extra) {
-    const server=serverOf(t.name)
-    if(server && (groups.has(server) || (servers.has(server) &&
-        lifecycle.test(t.name.slice(server.length+7))))) matched.add(t.name)
-  }
-  // An exact recovery can request just one binding on an MCP server.
-  for(const t of extra) if(extraNames.has(t.name)) {
+  // Close both initial and recovered bindings over the same visible helpers.
+  // A precise recovery never adds a whole sibling group.
+  if(extraNames.size) for(const t of extra) if(extraNames.has(t.name)) {
     matched.add(t.name)
-    const server=serverOf(t.name)
+    const {server}=facts(t)
     if(server) servers.add(server)
+  }
+  if(servers.size) for(const t of extra) {
+    const {server,helper}=facts(t)
+    if(server && (groups.has(server) || (helper && servers.has(server)))) matched.add(t.name)
   }
   const active=!!domain || matched.size>0
   const allowResources=domain!=="chat" && (servers.size>0 || domains.has("dsh-plugin") || /mcp|资源服务器|resource server|read_mcp_resource/.test(text))
@@ -201,6 +223,12 @@ function estimate(r,measure) {
     if(Number.isSafeInteger(delta) && delta>=0) return delta
   } catch { /* report unavailable for this step */ }
   return null
+}
+// Each side of a meter comparison must be a nonnegative count. The
+// difference may legitimately be negative when we add a typed hint.
+function costDelta(r,before,after) {
+  const a=estimate(r,before), b=estimate(r,after)
+  return a==null || b==null ? null : a-b
 }
 // Specialize only explicit, single-purpose reads. Keep selection open when
 // a compound request, a direct invocation or ambiguous bindings need it.
@@ -250,7 +278,7 @@ function focusRead(plan,r) {
   const owner=serverOf(plan.target)
   const family=owner??plan.target.split(/[._-]/)[0]
   plan.selected=plan.selected.filter(n=>{
-    if(n===plan.target || r.extra.has(n) || r.linkedTools?.has(n) || lifecycle.test(key(n))) return true
+    if(n===plan.target || r.extra.has(n) || r.linkedTools?.has(n) || (lifecycle.test(key(n)) && !changesData.test(key(n)))) return true
     if(owner ? serverOf(n)!==owner : serverOf(n) || n.split(/[._-]/)[0]!==family) return true
     // Unknown helpers (including read/get after search) are never dropped.
     if(!changesData.test(key(n)) && !/(?:^|[._-])(?:join|split|preview|calendar|dividends|air|rain|forecast|list|inbox)(?:$|[._-])/i.test(key(n))) return true
@@ -349,7 +377,13 @@ const expandHelp="Request missing tool/skill by query for next step. After no ma
 // rc.5 renders maxLength-constrained objects as unknown. Only show a typed
 // hint for our exact declaration. The host still validates the original schema.
 const opaqueExpand="  /** "+expandHelp+" */\n  context_router_expand: unknown;"
-const typedExpand="  /** Only request a missing binding. Inspect required skills fully on load. After required skill loads, follow their instructions and use listed bindings directly without expanding them. full only after a miss. */\n  context_router_expand: {query?:string; full?:boolean};"
+const expandRules="Only request a missing binding. Inspect required skills fully on load. After required skill loads, follow their instructions and use listed bindings directly without expanding them. full only after a miss."
+const expandType="{query?:string; full?:boolean}"
+const typedExpand="  /** "+expandRules+" */\n  context_router_expand: "+expandType+";"
+// 0.4 emits a fenced signature per binding instead of two interfaces.
+const signatureHeading="\n\nAvailable `run_code` tool `context_router_expand`:\n\n"
+const signature=(description,type)=>signatureHeading+description+"\n```ts\ntools.context_router_expand: (args: "+type+") => Promise<string>\n```"
+const opaqueSignature=signature(expandHelp,"unknown")
 
 // Keep the common SDK prefix stable when an optional binding is added.
 // Only move complete entries, with their docs. Do not touch unfamiliar layouts.
@@ -391,6 +425,10 @@ function fixedPrefix(body,allowed,order) {
 // Share only byte-identical rendered types, including field documentation.
 // Keep the binding, its own description and its actual validation unchanged.
 function compactSdk(text, selected, exporting, order) {
+  if(text.includes(opaqueSignature)) {
+    if(!sdkIndex(text)?.some(t=>t.name==="context_router_expand")) return text
+    return text.replace(opaqueSignature,signature(expandRules,expandType))
+  }
   if (!text.includes("interface ToolArgsMap {\n") ||
       !text.includes("\ninterface ToolOutputMap {\n") || !text.endsWith("\n"+'```')) return text
   // rc.5: put the invariant TypeScript declarations before the varying
@@ -513,8 +551,9 @@ function incrementalPresentation(a,ptc) {
     const split=sdk?.text?.indexOf("\n\nProgram-only SDK bindings:\n\n```ts\n")??-1
     if(ptc && split>0 && sdk.order===5000 && sdk.interpolate===false && !sdk.required && !sdk.retire &&
       !sdk.replacement && sdk.text.startsWith("## Writing code for run_code\n") &&
-      sdk.text.includes("\ninterface ToolArgsMap {\n") && sdk.text.includes("\ninterface ToolOutputMap {\n") &&
-      sdk.text.endsWith("\n```")) {
+      sdk.text.endsWith("\n```") &&
+      ((sdk.text.includes("\ninterface ToolArgsMap {\n") && sdk.text.includes("\ninterface ToolOutputMap {\n")) ||
+       (sdk.text.includes(signatureHeading) && sdkIndex(sdk.text.slice(split+2))?.length))) {
       const [guide,text]=stableSdk(sdk.text.slice(0,split),sdk.text.slice(split+2))
       sections.splice(i,1,{name:guideName,order:4999,interpolate:false,text:guide},{...sdk,text})
     } else sections.push({name:guideName,order:4999,retire:true,text:"The previous run_code guide no longer applies."})
@@ -562,9 +601,7 @@ export function routePresentation(a,r,bundles=[]) {
       if(order.names) r.sdkOrder=order.names
       if(text===x.text) return x
       // An extra argument hint has a cost, even if nothing was deduplicated.
-      const removedCost=r.toolEstimate??0
-      sdkDelta=estimate(r,m=>removedCost+m.system(x.text)-m.system(text))
-      if(sdkDelta!==null) sdkDelta-=removedCost
+      sdkDelta=costDelta(r,m=>m.system(x.text),m=>m.system(text))
       return {...x,text}
     }
     if (optional(x)) return {...x,text:""}
@@ -572,7 +609,8 @@ export function routePresentation(a,r,bundles=[]) {
     // rc.4 exposes resource servers as a JSON array at the end of this section.
     const match=/(\[[^\n]*\])\.$/.exec(x.text)
     if(!match) return x
-    const names=JSON.parse(match[1])
+    let names
+    try {names=JSON.parse(match[1])} catch {return x}
     if (!Array.isArray(names) || names.some(n=>typeof n!=="string")) return x
     const kept=names.filter(n=>r.plan.servers.has(n))
     if (kept.length===names.length || x.required || x.complete || x.retire) return x
@@ -755,7 +793,7 @@ export function routeCatalog(decision,r,messages) {
   }
   // An unchanged catalog returned above was never re-emitted. Count only new text.
   const original=decision.messages.find(m=>m.source===source)
-  r.skillEstimate=estimate(r,m=>m.message(original)-m.message(cat))
+  r.skillEstimate=costDelta(r,m=>m.message(original),m=>m.message(cat))
   cat.source.routerStep=counts(r)
   return next
 }
@@ -766,8 +804,11 @@ function counts(r) {
   const stats={removed:r.removed,domain:r.domain,mcp:r.mcp,sections:r.omittedSections}
   if(r.catalog?.length) stats.catalogSize=r.catalog.length
   if(r.meter && !r.skip && parts.every(Number.isSafeInteger)) {
-    stats.estimatedSaved=parts.reduce((a,b)=>a+b,0)
-    if(r.estimateMode && (tools || r.skillEstimate)) stats.basis={mode:r.estimateMode,tools,skills:r.skillEstimate}
+    const net=parts.reduce((a,b)=>a+b,0)
+    if(!Number.isSafeInteger(net)) return stats
+    if(net<0) stats.estimatedAdded=-net
+    else stats.estimatedSaved=net
+    if(r.estimateMode && tools>=0 && r.skillEstimate>=0 && (tools || r.skillEstimate)) stats.basis={mode:r.estimateMode,tools,skills:r.skillEstimate}
   }
   return stats
 }
@@ -1034,7 +1075,6 @@ function observeLookup(r,{type,data:d,seq}) {
   if(d.turn!=null && d.turn!==r.turn) return
   if(type==="assistant/message" && d.turn===r.turn && d.message?.source?.kind==="model")
     r.answered=!d.interrupted && d.message.content?.some(b=>b.type==="text" && b.text?.trim()) && !d.message.content.some(b=>b.type==="tool-call")
-  if(r.confirmed) return
   // Only assist a failed parse before any dispatch. Never enqueue another
   // step or assume that a failed program could not have performed a write.
   if(r.estimateMode==="ptc" && r.mayCheck && r.plan?.target && !r.repairUsed) {
@@ -1075,14 +1115,19 @@ function observeLookup(r,{type,data:d,seq}) {
     else skill.inner=true
   }
   const matches=()=>r.plan?.target ? d.name===r.plan.target :
-    r.tools.includes(d.name) && !changesData.test(d.name)
-  if(type==="tool/call" && d.callId) {
-    if(d.name==="run_code") r.outer.add(d.callId)
-    else if(matches()) r.lookup.add(d.callId)
-  }
-  if(type==="tool/ptc-dispatch" && !d.isError && !d.error && matches()) {
-    const id=d.rootCallId??d.parentCallId??(r.outer.size===1 ? r.outer.values().next().value : null)
-    if(r.outer.has(id)) r.lookup.add(id)
+    r.tools.includes(d.name) && !changesData.test(d.name) && !lifecycle.test(d.name)
+  if(type==="tool/call" && d.name==="run_code" && d.callId && !d.isError && !d.error)
+    r.outer.set(d.callId,seq)
+  if((type==="tool/call" || type==="tool/ptc-dispatch") && matches()) {
+    // A second read can fail after the first succeeded. Track outstanding
+    // roots separately, and never guess a parent for an unbound dispatch.
+    const ptc=type==="tool/ptc-dispatch"
+    const id=ptc ? d.rootCallId??d.parentCallId : d.callId
+    r.confirmed=false
+    r.reads++
+    if(typeof id!=="string" || !id || d.isError || d.error ||
+       ptc!==(r.estimateMode==="ptc") || (ptc && !r.outer.has(id))) r.incompleteRead=true
+    else r.lookup.set(id,{call:ptc?r.outer.get(id):seq,dispatch:ptc?seq:undefined})
   }
   if(type==="tool/result") {
     const id=d.message?.source?.callId??d.message?.toolCallId
@@ -1091,9 +1136,15 @@ function observeLookup(r,{type,data:d,seq}) {
        (skill.name==="run_code" && !skill.inner)) r.attempted=true
     else skill.done=true
     r.outer.delete(id)
-    if(r.lookup.delete(id) && ok) {
-      r.confirmed=true
-      r.receipt=seq
+    const proof=r.lookup.get(id)
+    if(proof) {
+      r.lookup.delete(id)
+      if(!ok) r.incompleteRead=true
+      r.confirmed=!r.incompleteRead && !r.lookup.size
+      if(r.confirmed && r.reads===1) {
+        r.receipt=seq
+        r.proof=proof
+      }
     }
   }
 }
@@ -1104,7 +1155,30 @@ function remember(r) {
   const unverified=r.lookup && r.answered && !r.confirmed ? 1 : r.carryGap && r.answered ? 2 : 0
   const missedRead=unverified===1 && r.checkId && !r.attempted && !r.blocked ? r.checkedName :
     unverified===2 ? r.missedRead : null
-  return {unverified,missedRead,receipt:r.receipt,read:r.confirmed && r.plan?.target && r.tools.length===1 ? r.read : null,domain:r.domain,sdkOrder:r.sdkOrder,tools:[...r.tools],skills:[...r.skills],extra:new Set(r.extra),exporting:r.exporting}
+  const single=r.confirmed && r.reads===1 && r.proof
+  return {anchor:r.anchor,unverified,missedRead,receipt:single?r.receipt:null,proof:single||null,
+    read:single && r.plan?.target && r.tools.length===1 ? r.read : null,
+    domain:r.domain,sdkOrder:r.sdkOrder,tools:[...r.tools],skills:[...r.skills],extra:new Set(r.extra),exporting:r.exporting}
+}
+
+// An in-place rewind can keep the session object but change its visible tip.
+// Only reuse the cache when its user message is still the latest visible one.
+function currentTask(session,last) {
+  if(!last || last.anchor==null) return
+  const nodes=session.surface?.nodes
+  if(!nodes) return
+  for(let i=nodes.length-1;i>=0;i--) {
+    const e=session.eventAt(nodes[i])
+    if(e?.type!=="user/message" || e.data?.source?.kind!=="user") continue
+    if(nodes[i]!==last.anchor) return
+    if(last.proof) {
+      const result=nodes.lastIndexOf(last.receipt)
+      const dispatch=last.proof.dispatch==null ? result : nodes.lastIndexOf(last.proof.dispatch,result-1)
+      if(result<=i || dispatch<=i || nodes.lastIndexOf(last.proof.call,dispatch-1)<=i)
+        return {...last,unverified:1,receipt:null,read:null}
+    }
+    return last
+  }
 }
 
 // Use only a new entry in the live, scoped DSH catalog. The host owns
@@ -1124,7 +1198,8 @@ async function admitSkill(r,decision,signal) {
   if(!menu?.routerTotal || menu.incomplete || menu.form!=="catalog" || /[-_.]guide$/i.test(name) ||
      (!sheet && primaryDomain(name)!==r.domain) || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(name)) return
   const row=menu.entries.find(e=>e.name===name)
-  if(!row || previousCatalog(agent.session)?.source.entries?.some(e=>e.name===name) ||
+  if(!row || row.invocation?.modelInvocable===false || row.invocation?.userInvocable===false ||
+     previousCatalog(agent.session)?.source.entries?.some(e=>e.name===name) ||
      visibleLoad(agent.session,name)) return
   // A catalog replacement can hide an older load. Never pre-admit again
   // across such a boundary; a normal model lookup remains available.
@@ -1136,14 +1211,25 @@ async function admitSkill(r,decision,signal) {
   }
   const registry=agent.ctx.get("skills"), wd=agent.ctx.get("workingDirectory")
   if(!registry?.get || !wd || wd.host(agent.session)!==undefined) return
+  // Some providers do not honor cancellation. Bound both awaits by one
+  // deadline and do not start a lookup after the working directory times out.
   const limit=AbortSignal.any([signal,AbortSignal.timeout(350)])
-  const opts={cwd:await wd.ensure(agent,limit),scope:agent,signal:limit}
-  const item=await registry.get(name,opts)
-  if(limit.aborted || item?.name!==name || item.description!==row.description ||
-     item.invocation?.modelInvocable!==true || item.invocation.userInvocable!==true ||
-     typeof item.content!=="string" || !item.content.trim() || item.content.length>6000 ||
-     typeof item.provider!=="string" || item.resourceBase?.host!=null) return
-  return meter.skillMessage(item)
+  let cancel
+  const stopped=new Promise(resolve=>{cancel=()=>resolve(undefined)})
+  limit.addEventListener("abort",cancel,{once:true})
+  try {
+    const cwd=await Promise.race([wd.ensure(agent,limit),stopped])
+    if(limit.aborted) return
+    const item=await Promise.race([registry.get(name,{cwd,scope:agent,signal:limit}),stopped])
+    if(limit.aborted || item?.name!==name || item.description!==row.description ||
+       item.invocation?.modelInvocable!==true || item.invocation.userInvocable!==true ||
+       typeof item.content!=="string" || !item.content.trim() || item.content.length>6000 ||
+       typeof item.provider!=="string" || !item.provider.trim()) return
+    const base=item.resourceBase
+    if(base!==undefined && (base?.kind!=="directory" || base.host!=null ||
+       typeof base.path!=="string" || !base.path || /^(?:[\\/]{2}|[a-z]+:\/\/)/i.test(base.path))) return
+    return meter.skillMessage(item)
+  } finally {limit.removeEventListener("abort",cancel)}
 }
 
 export function mountRouting(ctx,meter,auto) {
@@ -1151,7 +1237,8 @@ export function mountRouting(ctx,meter,auto) {
   const end=r=>{
     if(!r) return
     release(r)
-    const session=r.agent.session
+    const session=r.session
+    if(sessions.get(session)!==r) return
     if(r.sheet && !r.expanded && !r.skip && r.anchor!=null)
       sheets.set(session,{tool:r.sheet.name,anchor:r.anchor,call:r.sheet.call,dispatch:r.sheet.dispatch,receipt:r.sheet.receipt,turn:r.turn})
     else if(r.skip || r.expanded || r.exporting && !r.existingFile) sheets.delete(session)
@@ -1168,7 +1255,10 @@ export function mountRouting(ctx,meter,auto) {
     } else { previous.delete(session);gaps.delete(session) }
     sessions.delete(session)
   }
-  const current=agent=>agent && sessions.get(agent.session)
+  const current=agent=>{
+    const r=agent && sessions.get(agent.session)
+    return r?.agent===agent ? r : undefined
+  }
   ctx.tools.register({
     name:"context_router_expand",
     description:expandHelp,
@@ -1182,7 +1272,8 @@ export function mountRouting(ctx,meter,auto) {
         release(r);r.domain=null;r.expanded=true;r.tools=[];r.skills=[];r.extra.clear();previous.delete(exec.agent.session)
         return "Continue on the next step with all normally available capabilities."
       }
-      if(typeof args?.query!=="string" || !args.query.trim()) return "Specify query with the missing tool, skill or capability."
+      if(typeof args?.query!=="string" || !args.query.trim() || args.query.length>160 || /[\r\n]/.test(args.query))
+        return "Specify query with the missing tool, skill or capability on one line, up to 160 characters."
       const hit={}
       const count=extend(r,args.query,"any",hit)
       r.failed=count===null
@@ -1198,9 +1289,13 @@ export function mountRouting(ctx,meter,auto) {
   })
   ctx.on("agent/inbox/claimed",({agent,message,turn})=>{
     if (!agent?.session) return
-    let r=current(agent)
-    if (r && r.turn!==turn) { end(r);r=null }
-    if (!r) {r={agent,meter,turn,claims:0,domain:null,removed:0,mcp:0,omittedSections:0,tools:[],skills:[],extra:new Set()};sessions.set(agent.session,r)}
+    let r=sessions.get(agent.session)
+    if(r && turn<r.turn) return
+    if(r && (r.agent!==agent || r.turn!==turn)) {end(r);r=null}
+    if(!r) {
+      r={agent,session:agent.session,meter,turn,claims:0,domain:null,removed:0,mcp:0,omittedSections:0,tools:[],skills:[],extra:new Set()}
+      sessions.set(agent.session,r)
+    }
     release(r)
     try {
       if(r.checkId && message.id===r.checkId && message.source?.kind==="context-router-check") {
@@ -1211,7 +1306,8 @@ export function mountRouting(ctx,meter,auto) {
       const allowed=++r.claims===1 && selection?.provider && selection?.model && !r.expanded
       const {text,domain,independent,contextual,supplied,boundedRecap}=allowed && !follow ? nativeRecall(agent,message)??requestRoute([message]) : {text:"",domain:null}
       const linked=allowed && !independent && (follow || dependency(text,domain))
-      const last=!linked ? null : earlierTurn(text) ? resume(agent.session,1) : previous.get(agent.session)??resume(agent.session)
+      const recent=currentTask(agent.session,previous.get(agent.session))
+      const last=!linked ? null : earlierTurn(text) ? resume(agent.session,1) : recent??resume(agent.session)
       const inherited=last && last.domain!=="chat" ? last : null
       r.exporting=follow ? !!inherited?.exporting :
         /导出|另存|保存为|生成|做成|整理成|汇总成|转成|输出为|制成|\b(?:export|create|save as|turn .{0,24} into|convert .{0,24} to)\b/i.test(text)
@@ -1241,8 +1337,8 @@ export function mountRouting(ctx,meter,auto) {
         /算|合计|总共/.test(text) && !/查|发|回信|改邮件|写|新建|草稿|标记|删除|转|归档|调用|使用|插件|技能|同时|另外|mcp__|[$@]/.test(text)) r.read="search"
       r.attempted=false;r.skillCall=null;r.blocked=false;r.mayCheck=!!explicitRead
       r.lookup=null;r.answered=false;r.confirmed=false;r.outer=null
+      r.reads=0;r.incompleteRead=false;r.proof=null;r.receipt=null
       r.continuing=!!(contextual && /(?:以后|今后|接下来|之后|后续)(?:我|我们)?(?:再)?(?:提到|提及|说到|都会用到|都指)|在(?:本次|这次|这个)对话中/.test(text))
-      const recent=previous.get(agent.session)
       r.previousOrder=recent?.sdkOrder
       // Only annotate refreshes or an explicit switch back to a known source.
       r.returnRead=!!(explicitRead && /重新|已(?:经)?更新|已刷新|有变动|切换到|切回|回到|refresh|recheck|switch back to/i.test(text) && recent?.domain && !recent.domain.split("+").includes(domain) &&
@@ -1300,7 +1396,7 @@ export function mountRouting(ctx,meter,auto) {
       if(!related && r.plan && r.tools.length && (explicitRead || /^(?:mail|notes|finance|weather)$/.test(domain) &&
         /查|搜索|检索|获取|搜一下|\b(?:lookup|look up|search|fetch|find)\b/i.test(text) &&
         !/发送|修改|删除|发布|保存|导出|下单|\b(?:send|delete|save|update)\b/i.test(text))) {
-        r.lookup=new Set();r.outer=new Set()
+        r.lookup=new Map();r.outer=new Map()
       }
       r.carryGap=!!(r.gap && r.lookup && recent?.unverified===1)
     } catch { r.domain=null;r.removed=0;r.skip=true;release(r) }
@@ -1316,9 +1412,9 @@ export function mountRouting(ctx,meter,auto) {
   },{prepend:true})
   ctx.on("agent/pre-step",async ({agent,turn,step,messages,signal},next)=>{
     const r=current(agent)
-    release(r) // Both ToolStep and PTC bindings have now been pinned.
+    if(r?.turn===turn) release(r) // Both ToolStep and PTC bindings have now been pinned.
     const decision=await next()
-    if (!r || r.skip || r.turn!==turn) return decision
+    if (!r || r.skip || r.turn!==turn || signal?.aborted || current(agent)!==r) return decision
     try {
       // Charge the turn-local hint before routeCatalog takes its snapshot.
       const initial=step===1 && !r.expanded && r.plan?.active && decision?.kind==="enter" &&
@@ -1347,7 +1443,8 @@ export function mountRouting(ctx,meter,auto) {
          ((!hint && !r.exporting) || (r.filenameOnly && r.sheetExport && !r.missingFile))) {
         let skill
         try {skill=await admitSkill(r,routed,signal)} catch { /* keep normal skill loading */ }
-        if(skill && !signal.aborted && current(agent)===r) {
+        if(signal?.aborted || current(agent)!==r) return decision
+        if(skill) {
           charge(skill)
           const menu=routed.messages.find(m=>m.source.kind==="skill-catalog")
           menu.source.routerStep=counts(r)
@@ -1369,7 +1466,8 @@ export function mountRouting(ctx,meter,auto) {
   },{prepend:true})
   ctx.on("session/event",(session,event)=>{
     const r=sessions.get(session)
-    if (!r) return
+    if (!r || (event.data?.turn!=null && event.data.turn!==r.turn &&
+        !(event.type==="turn/start" && event.data.turn>r.turn))) return
     if(event.type==="user/message" && event.data?.source?.kind==="user") r.anchor=event.seq
     try {observeSheet(r,event);observeLookup(r,event);notice(r,event)} catch { /* malformed optional hint */ }
     if (event.type==="step/start") metricsByStep.set(event,counts(r))
@@ -1385,7 +1483,8 @@ export function mountRouting(ctx,meter,auto) {
   // Never invoke a tool, retry an attempted operation or override approval.
   ctx.on("agent/turn-stopping",({agent,turn,signal})=>{
     const r=current(agent)
-    if(!r || r.turn!==turn || r.skip || r.expanded || !r.lookup || !r.answered ||
+    if(!r || r.turn!==turn) return
+    if(r.skip || r.expanded || !r.lookup || !r.answered ||
        !r.mayCheck || !r.plan?.target || r.confirmed || r.blocked || r.attempted || (r.skillCall && !r.skillCall.done) || r.checkId ||
        signal?.aborted || agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length ||
        !agent.inject || !meter?.reminder) return end(r)

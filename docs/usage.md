@@ -20,7 +20,11 @@ Naming a single registered MCP binding keeps that binding and recognized lifecyc
 
 The router uses visible user turns to resolve references such as “two turns ago”. It can defer a companion guide with the same task summary as its primary skill. Identical summaries can hide different instructions, so explicitly naming the guide restores it. PTC hints for supported optional format fields leave validation unchanged.
 
-## v0.16.3 · 回顾和按需加载 / Recall and skill loading
+## 回顾和按需加载 · Recall and skill loading
+
+0.16.4 在提示沿用一次查询的结果前，核对同一可见分支上的用户消息、调用和成功回执。PTC 还要核对内层分派及其所属的外层调用。回执只能证明调用状态。工作目录准备与技能预读取共享 350 毫秒的等待上限，超时后由宿主正常加载。
+
+Before suggesting reuse, 0.16.4 checks the user message, call and successful result on the visible branch. PTC also requires an inner dispatch tied to its outer call. A success receipt establishes call status only. Working directory setup and the optional skill read share a 350 ms deadline. On timeout the usual host loading path remains available.
 
 - 标准模式可识别“只凭聊天记录，邮件里提到的报名人数是多少？”等回顾问题。明确只需复述已给定信息时，不为这一步额外扩展工具。下一轮若要核实新信息，请直接说明要查的来源。
 - PTC 在目标明确的单项读取或只需回复文件名的导出中，可经 DSH 当前可见的本地技能目录加载唯一匹配的新增技能。模型可调用与用户可调用标志均需开启。内容不完整、描述变化、远程来源、超过 6,000 个字符或读取失败时保留常规技能调用。技能正文会进入模型上下文，启用前应核实来源。
@@ -36,7 +40,9 @@ The panel totals completed steps with usage receipts. Cache hits are cache reads
 
 If a tool is missing, ask for it by its registered name. The model can call `context_router_expand` with one of these argument objects. The next step receives the selected capability if the host allows it. The call itself does not execute the target.
 
-模型可按精确名称或任务描述补充能力。下面是传给 `context_router_expand` 的参数示例，示例名称需替换成实际注册名。
+Use one line of up to 160 characters per query. An exact MCP request includes recognized connection helpers from the same visible server. A blank, multiline or oversized query cannot unlock full recovery.
+
+模型可按精确名称或任务描述补充能力。查询限单行，最多 160 个字符。点名 MCP 工具时会保留同一服务中可见的连接辅助工具。下面是传给 `context_router_expand` 的参数示例，示例名称需替换成实际注册名。
 
 ```json
 {"query":"mcp__notes__search"}
@@ -57,7 +63,8 @@ If a search failed, `{"full":true}` restores the normally available set for the 
 | 当前请求输入 / Request input | DSH usage counters for uncached input, cache reads and cache writes. Includes retained history. |
 | 预计节省 / Estimated savings | Changes to tool declarations, newly emitted skill catalog text and optional instruction text. Does not include cache hits, dynamic context, prior messages or response output. |
 | MCP | Subset of omitted tools. Never add this count twice. |
-| 0 | No reduction in the measured components. |
+| 预计增加 / Estimated overhead | Extra instruction and declaration costs when they exceed the estimated reduction. |
+| 0 | No net change in the measured components. |
 | — | Missing record, unavailable meter or conflicting request identity. |
 | 可信度 / Confidence | Heuristic based on the number and spread of comparable observations. No guarantee of billing or accuracy. |
 
@@ -66,12 +73,15 @@ If a search failed, `{"full":true}` restores the normally available set for the 
 默认开启。首次安装和换模型后可照[中文 README](../README.md) 或 [English README](../README.en.md) 验证。无需改写插件配置。全量组仍需启用本插件，确保两组都包含补充工具。
 
 - 同一 DSH 实例在一小时内配对两个新会话的首轮首步。每条请求只用一次。要求相同供应商、模型、模式、上下文窗口、原工具和技能名称集合，目录粗估接近，其他输入量也相近。单条纯文本限 256 个字符，排除继承历史、重试、中断、工具调用和用量冲突。筛选组至少省去 128 个粗估工具和技能 tokens。
+- 多个对照都符合条件时，分别用工具、技能和其余输入的差异除以各自容差。取三者最大值最小的一组，最大值须不超过 1。平手取最新一组，选定后才计算节省量。窗口未知时跳过。
 - 用量取未缓存输入加缓存读写。全量减筛选，再扣除可选说明的粗估变化。差值为负或大于声明粗估的六倍时不采用。两次输入可能不同，自动配对只能近似校准。实际输入和路由决策保持原样。
 - 面板按省去的工具数、MCP 数、工具粗估、技能粗估逐项匹配，每项较小值须达到较大值的 70%，零只匹配零。采用实测与粗估比值的中位数。有两组以上，最大比值不超过最小的 1.2 倍，且插件说明粗估不超过工具和技能的 10%，可信度才为中等。波动大时显示范围。
 - 未配对记录只在内存暂存，最多 64 条。完成配对后，当前配置目录下的 `data/dsh-context-router/calibration-v1.json` 仅保存供应商、模型和模式的组合哈希、时间戳和五个数字。最多 128 组，按模型和模式取最近 24 组，超过 30 天不再使用，下次写入时清理。无法写入时仅本次运行有效。
 - 如需关闭，在插件的 `config` 下设置 `autoCalibration: false` 并重新加载。关闭不会删除已有文件。如需重置，停止对应 DSH 实例后仅删除上面的缓存文件。更换同名模型的后端时也可这样重置。
 
 Automatic matching uses fresh, single-text first steps (up to 256 characters) within one hour in one process. Keep the router enabled for both requests. The provider, model, mode, context window and original tool and skill names must match. Catalog costs and remaining input must be similar. Retries, inherited history, interruptions, tool calls and inconsistent usage are excluded. Each pair is used once. Input includes uncached tokens and cache reads and writes. After subtracting optional guidance savings, negative deltas or deltas above six times the omitted tool and skill estimate are discarded. This observational comparison can still include prompt differences.
+
+A known window is required. The router divides each difference in tool cost, skill cost and other input by its tolerance, then minimizes the largest normalized difference ([Chebyshev distance](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.distance.chebyshev.html)). All three must be at most 1. Ties favor the latest match. Selection happens before comparing measured savings.
 
 Up to 64 pending observations stay in memory. The profile file `data/dsh-context-router/calibration-v1.json` stores up to 128 completed pairs as hashed route keys, timestamps and numeric rows. Only the latest 24 per route and mode within 30 days are used. Expired rows are dropped on the next write. A read-only profile uses memory. To opt out, set `autoCalibration: false` in the plugin config and reload. To reset, stop that instance and remove only the cache file. Reset if you change the backend behind an unchanged model alias.
 

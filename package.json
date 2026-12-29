@@ -1,6 +1,6 @@
 {
   "name": "dsh-context-router",
-  "version": "0.16.3",
+  "version": "0.16.4",
   "type": "module",
   "engines": {
     "dsh": "0.3.0-rc.4 || 0.3.0-rc.5 || 0.4.0-alpha.1"
@@ -33,7 +33,13 @@
     "docs/ptc.png",
     "docs/benchmark.svg",
     "docs/benchmark-zh.svg",
-    "docs/benchmark-en.svg"
+    "docs/benchmark-en.svg",
+    "docs/benchmark-astra-zh.svg",
+    "docs/benchmark-astra-en.svg",
+    "docs/compare-zh.png",
+    "docs/compare-en.png",
+    "docs/demo-zh.gif",
+    "docs/demo-en.gif"
   ],
   "dependencies": {
     "zod": "4.6.6"

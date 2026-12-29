@@ -1,7 +1,7 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
 import {reduce,view} from "../projection.js"
-import {names,skills,measure,final,fresh} from "./bench.js"
+import {names,skills,measure,final,fresh,unseen} from "./bench.js"
 import {prefixExperiment,traces} from "./experiment.js"
 import {start,header,context,user,catalog,call,event,reply,replay,simulate,row,sdk,rawSdk} from "./fixture.js"
 const h=header("p","m",names), win=context("p","m",8192), end=event("step/end",{})
@@ -70,7 +70,7 @@ test("恢复已暂存或沿用中的投影可重放",()=>{
   }
 })
 test("历史漏项在 PTC 及原生回归通过，弱位置提示不单独锁定",()=>{
-  for(const suite of [final,fresh])for(const mode of ["ptc","native"])for(const w of [8192,65536]){
+  for(const suite of [final,fresh,unseen])for(const mode of ["ptc","native"])for(const w of [8192,65536]){
     const r=measure(mode,w,undefined,suite);assert.equal(r.missed,0);assert(r.fallback<=suite.length/2)
   }
   assert.equal(simulate(...setup,user("看看本地的那个")).reason,"unclear")

@@ -119,7 +119,7 @@ export function intent(text, state) {
   const fileCue = /文件|附件/i.test(local) || /\b(?:readme|attachment|file|document)\b/i.test(local)
   const lookup = /源码|源文件|写死|硬编码|仓库|source files?|codebase|hard.?coded/.test(local)
   if (/\b(?:quotes?|ticker|share price|closing price)\b|日\s*k\s*线|报价行情/.test(q) && !groups.includes("finance")) groups.push("finance")
-  const needWeb = local!==q || /公告|搜同期|搜一搜|上网|查官网|网上|在线搜索|官方网站|\b(?:filings?|browse|look up online)\b/.test(q)
+  const needWeb = local!==q || /公告|搜同期|搜一搜|上网|查官网|网上|在线搜索|官方网站|\b(?:filings?|browse|look up online|publicly reported|current sources|source links)\b/.test(q)
   if (needWeb && !groups.includes("web")) groups.push("web")
   // Checking a release online is not itself a local programming task.
   if (/\bonline\b|release notes|official site|发布说明|版本日志/.test(positive) && !groups.includes("web")) groups.push("web")
@@ -154,7 +154,11 @@ export function intent(text, state) {
   if (groups.includes("cad") && /网格|mesh/.test(q)) focus.push("rhino_mesh")
   if (groups.includes("cad") && /圆角|倒角|fillet/.test(q)) focus.push("rhino_fillet")
   if (groups.includes("cad") && /导出|export/.test(q)) focus.push("rhino_export")
-  if (groups.includes("docs")) focus.push(...formats,"pwsh","write","glob","read")
+  // The offline budget experiment must reserve the loader as well as
+  // document deliverables described by purpose rather than by extension.
+  if (!formats.length && /手册|简报|(?:操作|处理)清单|\b(?:user manual|briefing|checklist)\b/.test(q)) formats.push("docx")
+  if (groups.includes("docs") || formats.length) focus.push(...formats,"pwsh","write","glob","read")
+  if (/流程图|\bflow ?chart\b/.test(q)) focus.push("frontend-design","write")
   if (groups.includes("web")) focus.push("web_search","web_fetch")
   if (groups.includes("notes") && /思源|笔记|siyuan/.test(q)) focus.push("siyuan_search","siyuan_read_doc","siyuan-notes")
   if (groups.includes("media") && /草图|照片|插图/.test(q)) focus.push("read_image","imagegen")
@@ -162,6 +166,7 @@ export function intent(text, state) {
   if (groups.includes("code") && /frontend|react\b|前端|界面|布局/.test(q)) focus.push("frontend-design")
   if (groups.includes("finance")) focus.push("stock_price","stock_kline","a-stock-data")
   if (groups.includes("schedule")) {
+    focus.push("skill")
     if (/看板|任务板|task board/.test(q)) focus.push("task_board_list")
     if (/提醒|定时|reminder/.test(q)) focus.push("schedule_create")
   }

@@ -292,7 +292,8 @@ const catalogCache=new WeakMap()
 function termsOf(entry) {
   let doc=catalogCache.get(entry)
   if (!doc || doc.name!==entry.name || doc.description!==entry.description) {
-    doc={name:entry.name,description:entry.description,owner:primaryDomain(entry.name),ids:words(entry.name),terms:words(entry.description.slice(0,1200))}
+    doc={name:entry.name,key:entry.name.toLowerCase(),description:entry.description,
+      owner:primaryDomain(entry.name),ids:words(entry.name),terms:words(entry.description.slice(0,1200))}
     catalogCache.set(entry,doc)
   }
   return doc
@@ -304,6 +305,7 @@ export function indexMatches(entries, domain, text="") {
   const domains=domain?.split("+")??[]
   const keys=new Set(domains.flatMap(id=>[...(alias.get(id)??[])]))
   const wanted=new Set([...keys,...tokens])
+  const normalized=text.toLowerCase()
   const postings=new Map(), ids=new Map(), summaryHits=new Map()
   function add(map,word,name){
     if (!map.has(word)) map.set(word,new Set())
@@ -315,8 +317,7 @@ export function indexMatches(entries, domain, text="") {
     // Build only buckets this query reads. Keep rarity counts over the full registry.
     for (const w of wanted.size<doc.terms.size?wanted:doc.terms)
       if(wanted.has(w) && doc.terms.has(w)) add(postings,w,entry.name)
-    const key=entry.name.toLowerCase()
-    if (text && key.length>=2 && hasCue(text,key)) direct.add(entry.name)
+    if (doc.key.length>=2 && normalized.includes(doc.key) && hasCue(text,doc.key)) direct.add(entry.name)
   }
   for(const key of tokens) {
     if(incidental.has(key)) continue

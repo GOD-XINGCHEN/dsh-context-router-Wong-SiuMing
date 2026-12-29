@@ -8,11 +8,11 @@
 
 Standard and PTC modes keep DSH permission checks in place. PTC built-ins stay available. Unclear tasks may keep the full catalog. The model can request missing tools with `context_router_expand`.
 
-**v0.16.3** keeps tool declarations stable when you ask about prior results in Standard mode. For a clear request to restate supplied facts, it blocks unnecessary expansion. In PTC, a single eligible skill can load with the request, saving a separate model round trip.
+**v0.16.4** checks calls and results on the visible conversation branch before suggesting reuse. An exact MCP request also keeps recognized connection helpers. The panel distinguishes estimated overhead from savings and selects the closest comparable input for calibration.
 
 ## Install
 
-Version 0.16.3 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
+Source version 0.16.4 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
 
 ### 1. Initialize a separate Web profile
 
@@ -24,10 +24,10 @@ dsh --profile router-demo-fresh --from-default-profile web --dump-default-config
 
 ### 2. Choose one installation method
 
-Download the [release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/download/v0.16.3/dsh-context-router-0.16.3.tgz) and run this command in the download directory.
+Download the [latest release package](https://github.com/Wong-SiuMing/dsh-context-router/releases/latest/download/dsh-context-router.tgz) and run this command in the download directory. The release can differ from the main branch.
 
 ```sh
-dsh plugin --profile router-demo-fresh add ./dsh-context-router-0.16.3.tgz
+dsh plugin --profile router-demo-fresh add ./dsh-context-router.tgz
 ```
 
 Alternatively, run these commands from the project root to install from source.

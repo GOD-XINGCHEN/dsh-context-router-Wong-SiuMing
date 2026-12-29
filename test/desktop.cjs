@@ -390,7 +390,9 @@ async function verifyRoot(ptc) {
     assert.match(await expand({query:"unknown_plugin"}),/Added 1/)
   })
   assert.deepEqual(plain.skills,[])
-  if(ptc && plain.sdkText.includes("interface ToolArgsMap {")) {
+  if(ptc && host==="0.4.0-alpha.1") {
+    assert(plain.sdkText.includes("tools.context_router_expand: (args: {query?:string; full?:boolean}) => Promise<string>"))
+  } else if(ptc && plain.sdkText.includes("interface ToolArgsMap {")) {
     assert.match(plain.sdkText,/context_router_expand: \{\s*query\?:\s*string;\s*full\?:\s*boolean;?\s*\}/)
     assert(!plain.sdkText.includes("context_router_expand: unknown;"))
   }
@@ -560,7 +562,7 @@ async function verifyRoot(ptc) {
   all.push("ask_user_question")
   c.tools.register(defineTool({name:"ask_user_question",description:"user confirmation ".repeat(48),
     parameters:{},output:{schema:{type:"string"},render:()=>[]},execute:async()=>"ok"}))
-  for(const name of ["mcp__mail__search","mcp__mail__send","mcp__mail__draft","mcp__mail__connect","mcp__mail__get","mcp__mail__list"]) {
+  for(const name of ["mcp__mail__search","mcp__mail__send","mcp__mail__draft","mcp__mail__connect","mcp__mail__get","mcp__mail__list","mcp__mail__session_delete"]) {
     all.push(name)
     c.tools.register(defineTool({name,description:"email "+name,parameters:{},output:{schema:{type:"string"},render:()=>[]},execute:async()=>"ok"}))
   }
@@ -569,7 +571,14 @@ async function verifyRoot(ptc) {
   assert(search.entries.includes("mcp__mail__search"))
   assert(search.entries.includes("mcp__mail__connect") && search.entries.includes("mcp__mail__get"))
   assert(!search.entries.includes("mcp__mail__send") && !search.entries.includes("mcp__mail__draft"))
-  if(ptc){
+  assert(!search.entries.includes("mcp__mail__session_delete"))
+  if(ptc && host==="0.4.0-alpha.1"){
+    assert.match(search.guideText,/^## Writing code for run_code/)
+    assert(!search.guideText.includes("mcp__mail__search"))
+    assert.match(search.sdkText,/tools\.mcp__mail__search: \(args:/)
+    assert.match(search.sdkText,/tools\.skill: \(args:/)
+    assert(!search.sdkText.includes("tools.mcp__mail__send:"))
+  } else if(ptc){
     assert.match(search.guideText,/RouterFixedArgs/)
     assert.match(search.sdkText,/ToolArgsMap extends RouterFixedArgs/)
     assert.match(search.sdkText,/Fixed bindings: .*\bskill\b/)
@@ -790,7 +799,7 @@ async function verifyRoot(ptc) {
       agent.session.surface={nodes:[]}
     }
     const intro="项目代号是晨光，以后提到这次活动就指它。先用一句话确认。"
-    for(const kind of ["ok","stale","modelOff","userOff","large","outside","gone","failure","compound"]){
+    for(const kind of ["ok","stale","modelOff","userOff","large","outside","url","opaque","gone","failure","compound","timeout"]){
       fresh("admit-"+kind)
       let attempts=0
       c.skills.get=async(name,options)=>{
@@ -799,16 +808,21 @@ async function verifyRoot(ptc) {
         assert(!options.signal.aborted)
         attempts++
         if(kind==="failure")throw Error("fixture")
+        if(kind==="timeout") await new Promise(resolve=>setTimeout(resolve,850))
         if(kind==="gone")return undefined
         const value=structuredClone(skills.find(x=>x.name===name))
         if(kind==="stale")value.description+=" changed"
         if(kind==="modelOff")value.invocation.modelInvocable=false
         if(kind==="userOff")value.invocation.userInvocable=false
+        if(kind==="url")value.resourceBase={kind:"url",url:"https://example.invalid/skill"}
+        if(kind==="opaque")value.resourceBase={kind:"opaque",description:"unspecified"}
         if(kind==="outside")value.resourceBase={kind:"directory",host:"remote",path:"/fixture"}
         return {...value,provider:"fixture",content:kind==="large"?"x".repeat(6001):"complete fixture instructions"}
       }
       start(185)
+      const started=performance.now()
       const first=await step(185,1,kind==="compound"?"搜索邮箱并发送邮件":"搜索邮箱里的报名邮件")
+      if(kind==="timeout") assert(performance.now()-started<750,"non-cooperative skill registry delayed the request")
       assert.equal(first.admitted.length,Number(ptc && kind==="ok"),kind)
       assert(first.entries.includes("skill"))
       if(ptc && kind==="ok"){
@@ -820,6 +834,54 @@ async function verifyRoot(ptc) {
       assert.equal((await step(185,2)).admitted.length,0)
       end(185)
       delete c.skills.get
+    }
+    // Rewind the current session object in place, without re-opening it.
+    fresh("in-place-rewind")
+    start(1)
+    const visible=await step(1,1,"查股票行情")
+    end(1)
+    const pos=agent.session.surface.nodes.length
+    start(2)
+    await step(2,1,"搜索邮箱里的报名邮件")
+    end(2)
+    agent.session.surface.nodes.length=pos
+    start(3)
+    const rewind=await step(3,1,"继续")
+    assert.deepEqual(rewind.entries,visible.entries)
+    end(3)
+    agent.session.surface.nodes=[]
+    start(4)
+    const empty=await step(4,1,"继续")
+    assert.equal(empty.entries.length,all.length+2)
+    end(4)
+    // Only a successful, visible call chain can be evidence for reuse.
+    for(const kind of ["hidden-call","later-error","pending","initial-error","parallel","wrong-mode",...(ptc?["inner-error","missing-root","hidden-dispatch"]:[])]) {
+      fresh("evidence-"+kind)
+      start(1)
+      let call,inner
+      await step(1,1,"在思源笔记里搜索签到，告诉我确认人数",()=>{
+        const invoke=id=>{
+          const viaProgram=kind==="wrong-mode"?!ptc:ptc
+          call=events("tool/call",{name:viaProgram?"run_code":"siyuan_search",callId:id,arguments:"{}"})
+          if(viaProgram) inner=events("tool/ptc-dispatch",{name:"siyuan_search",rootCallId:kind==="missing-root"?undefined:id})
+        }
+        const settle=(id,error)=>events("tool/result",{message:{source:{callId:id},isError:error}})
+        invoke("a")
+        if(kind==="parallel") invoke("b")
+        if(kind==="inner-error") events("tool/ptc-dispatch",{name:"siyuan_search",rootCallId:"a",isError:true})
+        settle("a",kind==="initial-error")
+        if(["later-error","pending","initial-error"].includes(kind)) invoke("b")
+        if(kind==="later-error" || kind==="initial-error") settle("b",kind==="later-error")
+        answer(1)
+      })
+      end(1)
+      const hidden=kind==="hidden-call"?call:kind==="hidden-dispatch"?inner:null
+      if(hidden) agent.session.surface.nodes=agent.session.surface.nodes.filter(id=>id!==hidden.seq)
+      start(2)
+      const next=await step(2,1,"按刚才确认的人数，每人发两张书签，另备 6 张，合计准备几张？")
+      assert.equal(next.reuse.length,0,kind)
+      assert.match(next.evidence?.text??"",/lacks a confirmed result/,kind)
+      end(2)
     }
     fresh("native-restate")
     start(186)
@@ -881,7 +943,7 @@ async function verifyRoot(ptc) {
     assert.deepEqual(read.skills,["mail"])
     assert(read.entries.includes("mcp__mail__search"))
     if(ptc) {
-      assert.match(read.guideText,/Inspect required skills fully on load\. After required skill loads/)
+      assert.match(host==="0.4.0-alpha.1"?read.sdkText:read.guideText,/Inspect required skills fully on load\. After required skill loads/)
       assert.equal(read.guideText,greet.guideText)
     }
     end(191)

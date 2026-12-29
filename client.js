@@ -98,6 +98,7 @@ window.__ModuleLoader__.load({
         "chars": "字符",
         "simulated": "模拟值",
         "estimatedSaved": "本步预计节省",
+        "estimatedAdded": "本步预计增加",
         "estimateMedium": "可信度中等",
         "estimateLow": "可信度低",
         "estimateBase": "DSH 粗估",
@@ -224,6 +225,7 @@ window.__ModuleLoader__.load({
         "chars": "chars",
         "simulated": "simulated",
         "estimatedSaved": "Estimated savings this step",
+        "estimatedAdded": "Estimated overhead this step",
         "estimateMedium": "Moderate confidence",
         "estimateLow": "Low confidence",
         "estimateBase": "DSH estimate",
@@ -365,7 +367,7 @@ window.__ModuleLoader__.load({
         h("header",{style:{display:"flex",alignItems:"baseline",gap:10,flexWrap:"wrap",paddingBottom:12,borderBottom:border}},
           h("img",{src:iconURL,width:32,height:32,alt:"",style:{alignSelf:"center",flexShrink:0}}),
           h("strong",{style:{fontSize:17}},t("title")),
-          h("span",{style:muted},"v0.16.3"),
+          h("span",{style:muted},"v0.16.4"),
           h("span",{style:{...muted,marginInlineStart:"auto"}},[v.provider,v.model].filter(Boolean).join(" / ") || t("unknown")," · ",t(v.mode)," · ",t(v.routeState))),
         h(QuickStatus,{v,t}),
         h("details",{style:{marginTop:12}},h("summary",{style:summary},h("span",{style:label},t("layers"))),
@@ -377,6 +379,7 @@ window.__ModuleLoader__.load({
       const React = require("react"), h = React.createElement
       const mode = v.mode === "ptc" ? t("ptcKeep") : v.mode === "native" ? t("nativeRule") : t("notConfirmed")
       const active = v.routing && (v.routing.removed>0 || v.routing.sections>0 || v.skillTotal>v.skills)
+      const added=v.routing?.estimatedAdded
       const saved=v.routing?.estimatedSaved, cal=v.calibration
       const range=cal?.lower!=null && cal.upper!=null
       const amount=range ? num(cal.lower)+"–"+num(cal.upper) : num(saved)
@@ -400,7 +403,8 @@ window.__ModuleLoader__.load({
           h("span",{style:muted},mode)),
         h("div",{style:{...grid(232),padding:"16px 18px",background:palette.stats}},
           item(t("inputTotal"),tokenLabel(v.inputTotal),null,true),
-          item(t("estimatedSaved"),saved==null ? "—" : (saved>0?"≈ ":"")+amount+" "+t("tokens"),quality,true,palette.savings)),
+          added>0 ? item(t("estimatedAdded"),"≈ "+tokenLabel(added),t("estimateBase"),true) :
+            item(t("estimatedSaved"),saved==null ? "—" : (saved>0?"≈ ":"")+amount+" "+t("tokens"),quality,true,palette.savings)),
         turn && (turn.steps>0 || turn.skipped>0) && h("div",{style:{...grid(142),padding:"14px 18px",borderBottom:border}},
           item(t("turnInput"),tokenLabel(turn.steps?turn.input:null)),
           item(t("turnHits"),turn.steps && turn.read!=null && turn.input>0 ? (100*turn.read/turn.input).toFixed(1)+"%" : "—",

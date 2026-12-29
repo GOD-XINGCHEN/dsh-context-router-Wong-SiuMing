@@ -1,7 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {requestedTool} from "../live.js"
-import {installLiveGate} from "../live.js"
+import {requestedTool,installLiveGate,mountRouting} from "../live.js"
 
 const names = new Set(["read","write","web_fetch"])
 const msg = (text, extra={}) => ({role:"user",source:{kind:"user"},content:[{type:"text",text}],...extra})
@@ -119,4 +118,41 @@ test("PTC keeps the complete tool surface when scoped bindings are unavailable",
   assert.equal(restrictCalls, 0)
   assert.deepEqual(tools.getAll(agent).map(tool => tool.name), ["run_code"])
   stop()
+})
+
+test("only the owning agent and turn may expand or release a scoped restriction",async()=>{
+  const rows=["read","stock_price","mcp__mail__search"].map(name=>({name,description:name}))
+  const a=fakeContext(rows), b=fakeContext(rows)
+  const handlers=new Map()
+  let expand,dispose
+  mountRouting({tools:{register:t=>{expand=t.execute}},on:(n,f)=>handlers.set(n,f),effect:f=>{dispose=f()}})
+  const model={current:()=>({provider:"p",model:"m"})}
+  const session={surface:{nodes:[]}}
+  const claim=(ctx,turn,text)=>{
+    Object.assign(ctx.agent,{session,model})
+    handlers.get("agent/inbox/claimed")({agent:ctx.agent,turn,message:msg(text)})
+  }
+  const visible=ctx=>ctx.tools.getAll().map(x=>x.name)
+  claim(a,1,"查股票行情")
+  assert.deepEqual(visible(a),["read","stock_price"])
+  claim(b,2,"查邮件")
+  assert.equal(visible(a).length,rows.length)
+  const scoped=["read","mcp__mail__search"]
+  assert.deepEqual(visible(b),scoped)
+  handlers.get("agent/disposed")({agent:a.agent})
+  handlers.get("session/event")(session,{type:"turn/end",data:{turn:1}})
+  const pre=handlers.get("agent/pre-step")
+  const decision={kind:"enter",messages:[]}
+  assert.equal(await pre({agent:b.agent,turn:1},async()=>decision),decision)
+  assert.deepEqual(visible(b),scoped)
+  assert.match(await expand({query:"stock_price"},{agent:a.agent}),/No further/)
+  await pre({agent:b.agent,turn:2,step:1,messages:[]},async()=>decision)
+  assert.equal(visible(b).length,rows.length)
+  for(const query of ["  ","x".repeat(161),"bad\nquery"]){
+    assert.match(await expand({query},{agent:b.agent}),/Specify/)
+    assert.match(await expand({full:true},{agent:b.agent}),/Specify/)
+  }
+  assert.match(await expand({query:"stock_price"},{agent:b.agent}),/Added 1/)
+  dispose()
+  assert.equal(visible(b).length,rows.length)
 })

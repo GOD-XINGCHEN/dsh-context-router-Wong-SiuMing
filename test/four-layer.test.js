@@ -66,7 +66,9 @@ test("advanced panel labels and filters reflect records in both languages",async
     assert(render().includes(labels[lang].estimatedSaved+" —"))
     v.routing={removed:1,mcp:1,sections:0,estimatedSaved:0}
     assert(render().includes(labels[lang].estimatedSaved+" 0 tokens"))
-    v.routing.estimatedSaved=731
+    v.routing={removed:1,mcp:0,sections:0,estimatedAdded:86}
+    assert(render().includes(labels[lang].estimatedAdded+" ≈ 86 tokens"))
+    v.routing={removed:1,mcp:1,sections:0,estimatedSaved:731}
     assert(render().includes(labels[lang].estimatedSaved+" ≈ 731 tokens"))
     v.calibration={samples:0,confidence:"low"}
     assert(render().includes(labels[lang].estimateBase))
@@ -749,4 +751,185 @@ test("recall does not re-open a file or suppress an actual fresh request",()=>{
   for(const text of ["先打开上次的 Excel，直接根据前文回答。","查询最新股价，直接根据前文回答。",
     "请使用上次的 mcp__mail__search，直接根据前文回答。","重新生成之前的 Excel，直接根据前文回答。"])
     assert.notEqual(classify(text),"chat")
+})
+
+test("MCP initial, recovery and carried requests close over the same visible lifecycle helpers",()=>{
+  const wanted="mcp__Mail__search", helper="mcp__Mail__connect", close="mcp__Mail__close_session"
+  for(const present of [[],[helper],[close],[helper,close]]) {
+    const rows=entries(["skill",wanted,...present,"mcp__Mail__send","mcp__other__connect","mcp__other__search"])
+    for(const list of [rows,[...rows].reverse()]){
+      const initial=toolPlan(list,null,"use "+wanted)
+      const recovered=toolPlan(list,"targeted","",[],new Set([wanted]))
+      const carried=toolPlan(list,null,"",initial.selected)
+      for(const plan of [initial,recovered,carried]){
+        assert.deepEqual(new Set(plan.selected),new Set([wanted,...present]))
+        assert.deepEqual(plan.servers,new Set(["Mail"]))
+        assert(plan.deny.has("mcp__Mail__send"))
+      }
+    }
+  }
+})
+
+test("a conflicting or interrupted response has no attributable request or settled usage",()=>{
+  const good=reply("a","m")
+  for(const sequence of [
+    [event("request/context",{provider:"b",model:"m"}),good],
+    [reply("a","other")],
+    [{...good,data:{...good.data,interrupted:true}}]
+  ]) {
+    const s=[start(),header("a","m",["read"]),...sequence,event("step/end",{})].reduce(reduceRuntime,init())
+    const v=runtimeView(s)
+    for(const field of ["inputTotal","input","output","cache","cacheWrite"]) assert.equal(v[field],null,field)
+    assert.equal(v.turnStats.steps,0)
+    assert.equal(v.turnStats.skipped,1)
+    assert.equal(v.totals.inputTokens,undefined)
+  }
+})
+
+test("a repeated or late step cannot re-open settled counters or overwrite a newer turn",()=>{
+  const end=event("step/end",{})
+  const base=[start(),header("a","m",["read"]),reply("a","m"),end,
+    event("step/start",{turn:2,step:1}),{...reply("a","m"),data:{...reply("a","m").data,turn:2}},end].reduce(reduceRuntime,init())
+  const late=[start(),reply("a","m"),event("step/end",{turn:1,step:1})].reduce(reduceRuntime,base)
+  assert.deepEqual(late,base)
+  assert.deepEqual(reduceRuntime(base,event("step/start",{turn:2,step:1})),base)
+})
+
+test("additional guidance has a nonnegative cost on the wire and after replay",async()=>{
+  let spec
+  await apply({tools:{register(){}},on(){},effect(){},sessionProjections:{register:s=>{spec=s}}})
+  const {metricsByStep}=await import("../live.js")
+  const rows=entries(["imagegen","xlsx"])
+  const menu={source:{kind:"skill-catalog",form:"catalog",entries:rows},content:[{type:"text",text:
+    ["<available_skills>",...rows.map(e=>"- `"+e.name+"`: "+e.description),"</available_skills>"].join("\n")}]}
+  const r={agent:{session:{}},domain:"chat",skills:[],meter:{message:()=>5},
+    toolEstimate:20,skillEstimate:0,sectionEstimate:-120,removed:1,mcp:0,omittedSections:0,estimateMode:"ptc"}
+  const routed=routeCatalog({kind:"enter",messages:[menu]},r,[])
+  const step=start(),record=event("user/message",routed.messages[0])
+  metricsByStep.set(step,record.data.source.routerStep)
+  for(const input of [[step],[start(),structuredClone(record)]]) {
+    const s=[...input,header("a","m",["run_code"])].reduce(reduceRuntime,init())
+    spec.stateSchema.parse(s)
+    const view=spec.wire.viewSchema.parse(spec.wire.view(s))
+    assert.equal(view.routing.estimatedAdded,100)
+    assert.equal(view.routing.estimatedSaved,undefined)
+    assert.equal(runtimeView(reduceRuntime(s,reply("a","other"))).routing.estimatedAdded,null)
+  }
+})
+
+test("tool facts revalidate in-place renames and exclude unrelated session writes",()=>{
+  const rows=entries(["read","mcp__acct__query","mcp__acct__connect","mcp__acct__close_order","mcp__acct__session_delete","mcp__other__start","mcp__acct__open_position","mcp__acct__close_ticket","mcp__acct__start_job"])
+  const select=()=>toolPlan(rows,null,"mcp__acct__query").selected
+  assert.deepEqual(select(),["mcp__acct__query","mcp__acct__connect"])
+  rows[2].name="mcp__other__connect"
+  rows[5].name="mcp__acct__open_session"
+  assert.deepEqual(select(),["mcp__acct__query","mcp__acct__open_session"])
+  rows[5].name="mcp__acct__send"
+  assert.deepEqual(select(),["mcp__acct__query"])
+  rows.splice(5,1)
+  assert.deepEqual(select(),["mcp__acct__query"])
+})
+
+test("settlement is idempotent across route, mode, interruption, retry, stream and counter variants",async()=>{
+  let spec
+  await apply({tools:{register(){}},on(){},effect(){},sessionProjections:{register:s=>{spec=s}}})
+  const yesNo=[true,false]
+  for(const ptc of yesNo) for(const conflict of yesNo) for(const interrupted of yesNo)
+    for(const retry of yesNo) for(const malformed of yesNo)
+    for(const [usage,total] of [
+      [{inputTokens:30,cacheReadTokens:0,cacheWriteTokens:5},35],
+      [{inputTokens:9},9],
+      [{inputTokens:10,cacheReadTokens:-1},null],
+      [{inputTokens:4,cacheWriteTokens:0.5},null],
+      [{inputTokens:Number.MAX_SAFE_INTEGER,cacheReadTokens:1},null],
+      [{inputTokens:8,outputTokens:-1},null]
+    ]) {
+      const response=reply("local",conflict?"other":"m")
+      Object.assign(response.data,{interrupted,usage})
+      if(malformed) response.data.stream=[{type:"text-chunks",texts:[null]}]
+      const end=event("step/end",{turn:1,step:1})
+      const events=[start(),header("local","m",ptc?["run_code"]:["skill"]),
+        ...(retry?[event("assistant/attempt",{})]:[]),response,end,end]
+      const s=events.reduce(reduceRuntime,init())
+      const v=spec.wire.viewSchema.parse(spec.wire.view(spec.stateSchema.parse(s)))
+      const expected=conflict||interrupted?null:total
+      assert.equal(v.inputTotal,expected)
+      assert.equal(v.turnStats.input,expected??0)
+      assert.equal(v.turnStats.steps,Number(expected!==null))
+      assert.equal(v.turnStats.skipped,Number(expected===null))
+      assert.equal(v.turnStats.retries,Number(retry))
+      if(malformed) assert.equal(v.firstMs,null)
+    }
+})
+
+test("PTC signature layout preserves other declarations and rejects broken blocks",()=>{
+  const prefix="Program-only SDK bindings:\n\n```ts\ndeclare class ToolCallError extends Error {}\n```"
+  const block=(key,desc)=>"\n\nAvailable `run_code` tool `"+key+"`:\n\n"+desc+
+    "\n```ts\ntools."+key+": (args: unknown) => Promise<string>\n```"
+  const other=block("mail_search","Search mail")
+  const expand=block("context_router_expand","Request missing tool/skill by query for next step. After no match use full=true.")
+  const text=prefix+other+expand
+  const r={plan:{active:true},tools:["mail_search"],estimateMode:"ptc",toolEstimate:0,meter:{system:s=>s.length}}
+  const render=(text,required=false)=>routePresentation({contexts:[],sections:[{name:"tools:sdk",text,required}]},r).sections[0].text
+  const out=render(text)
+  assert(out.startsWith(prefix+other))
+  assert(out.endsWith("tools.context_router_expand: (args: {query?:string; full?:boolean}) => Promise<string>\n```"))
+  assert.deepEqual(sdkIndex(out).map(t=>t.name),["mail_search","context_router_expand"])
+  assert.equal(r.sdkDelta,text.length-out.length)
+  assert(r.sdkDelta<0)
+  assert.equal(render(out),out)
+  assert.equal(render(text,true),text)
+  for(const broken of [text.slice(0,-1),text+other,text.replace("tools.mail_search","tools.mail_write"),
+    text.replace("declare class","declare type"),text.replace("Search mail","Search mail\n```ts\ntools.broken: bad\n```")]) {
+    assert.equal(sdkIndex(broken),null)
+    assert.equal(render(broken),broken)
+  }
+  r.meter.system=()=>-1
+  render(text)
+  assert.equal(r.sdkDelta,null)
+})
+
+test("unknown resource list syntax leaves the server section and SDK selection intact",()=>{
+  const r={plan:{active:true,servers:new Set(["notes"]),allowResources:true},tools:[],meter:{system:s=>s.length}}
+  const server={name:"mcp-resource-servers",text:"Servers: [notes, not JSON]."}
+  const out=routePresentation({contexts:[],sections:[server,{name:"genui:notes",text:"optional"}]},r)
+  assert.equal(out.sections[0],server)
+  assert.equal(out.sections[1].text,"")
+  assert.equal(r.omittedSections,1)
+})
+
+test("invalid step boundaries cannot corrupt the wire or attach later usage to the last step",async()=>{
+  let spec
+  await apply({tools:{register(){}},on(){},effect(){},sessionProjections:{register:s=>{spec=s}}})
+  const settled=[start(),header("p","m",["read"]),reply("p","m"),event("step/end",{})].reduce(reduceRuntime,init())
+  for(const value of [null,undefined,NaN,-1,false,[],{},1.25,"2",Number.MAX_SAFE_INTEGER+1]) {
+    for(const key of ["turn","step"]) {
+      const s=[event("step/start",{turn:2,step:1,[key]:value}),reply("p","m"),event("step/end",{})].reduce(reduceRuntime,settled)
+      spec.stateSchema.parse(s)
+      const v=spec.wire.viewSchema.parse(spec.wire.view(s))
+      assert.deepEqual(v.totals,settled.totals)
+      assert.equal(v.inputTotal,null)
+    }
+  }
+  const current=reduceRuntime(settled,start(2))
+  for(const type of ["assistant/attempt","tool/call","tool/ptc-dispatch","tool/result"]) {
+    for(const data of [{turn:1,step:1},{turn:0,step:2}])
+      assert.equal(reduceRuntime(current,event(type,{...data,name:"read",callId:"old"})),current)
+  }
+})
+
+test("exact MCP dependencies form an idempotent closure over the current registry only",()=>{
+  const servers=["alpha","beta","gamma"]
+  const names=servers.flatMap(s=>["read","open_session","session_close","start_job","close_ticket","delete"].map(n=>"mcp__"+s+"__"+n))
+  for(let mask=1;mask<8;mask++) for(let visible=0;visible<8;visible++) {
+    const requested=servers.filter((s,i)=>mask&(1<<i))
+    const seed=new Set(requested.map(s=>"mcp__"+s+"__read"))
+    const rows=entries(names.filter(n=>!n.endsWith("__open_session") || visible&(1<<servers.indexOf(n.split("__")[1]))))
+    const choose=extra=>new Set(toolPlan(rows,"targeted","",[],extra).selected)
+    const closed=choose(seed)
+    const expected=rows.map(r=>r.name).filter(n=>requested.includes(n.split("__")[1]) && /__(read|open_session|session_close)$/.test(n))
+    assert.deepEqual(closed,new Set(expected))
+    assert.deepEqual(choose(closed),closed)
+    for(const name of seed) assert([...choose(new Set([name]))].every(n=>closed.has(n)))
+  }
 })

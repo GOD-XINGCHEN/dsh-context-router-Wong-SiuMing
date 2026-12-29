@@ -101,7 +101,7 @@ export async function apply(ctx,config={}) {
   const lastMiss = z.object({turn:n,step:n,keys:z.array(str)}).nullable()
   const basis=z.object({mode:z.enum(["native","ptc"]),tools:n,skills:n})
   const turnStats=z.object({lastStep:n,steps:count,skipped:count,input:n,read:n,output:n,retries:count})
-  const times = {turnStats:turnStats.optional(),routing:z.object({removed:n,domain:str.nullable(),mcp:n,sections:n,estimatedSaved:n.optional(),basis:basis.optional()}).nullable(),skillTotal:n,lastMiss,firstMs:n,modelMs:n,toolMs:n,retries:n,input:n,output:n,cache:n,cacheWrite:n.optional(),confirmed:b,window:n,totals}
+  const times = {turnStats:turnStats.optional(),routing:z.object({removed:n,domain:str.nullable(),mcp:n,sections:n,estimatedSaved:n.optional(),estimatedAdded:n.optional(),basis:basis.optional()}).nullable(),skillTotal:n,lastMiss,firstMs:n,modelMs:n,toolMs:n,retries:n,input:n,output:n,cache:n,cacheWrite:n.optional(),confirmed:b,window:n,totals}
   const lock=z.object({full:b,keys:z.array(str)}).nullable()
   const stateSchema = z.object({...times,carried:b,repair:b,repairUsed:b,interrupted:b,start:n,turn:n,step:n,conflict:b,fault:b,incomplete:b,
     anchor:lock,staged:lock,actual:z.array(str),learned:z.array(str),pending:z.array(z.object({id:str,time:n})),recent:z.array(z.array(str)),project:z.array(str),
@@ -111,7 +111,7 @@ export async function apply(ctx,config={}) {
     source:z.enum(["auto","learning"]).optional()})
   const viewSchema = z.object({...times,calibration:calibration.optional(),inputTotal:n,untracked:b,routeState:str,provider:str.nullable(),model:str.nullable(),mode:str,
     tools:n,skills:n,items:z.array(entry.extend({used:b}))})
-  await ctx.sessionProjections.register({key:"dshContextRouter",stateVersion:10,stateSchema,init,apply:reduceRuntime,
+  await ctx.sessionProjections.register({key:"dshContextRouter",stateVersion:11,stateSchema,init,apply:reduceRuntime,
     wire:{summary:false,viewSchema,view}})
   mountRouting(ctx,meter,auto)
 }
