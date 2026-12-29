@@ -1,5 +1,5 @@
 import {metricsByStep} from "./live.js"
-import { tags, indexItems, sdkIndex, intent, plan } from "./router.js"
+import { tags, indexItems, sdkBase, sdkIndex, usesBase, intent, plan } from "./router.js"
 
 const number = x => Number.isSafeInteger(x) && x >= 0 ? x : null
 function identity(source) {
@@ -14,7 +14,7 @@ const reset = {start:null,firstMs:null,modelMs:null,input:null,output:null,cache
 export function init(header={}) {
   return {...reset,routing:null,skillTotal:null,repairUsed:false,project:tags(header.cwd ?? ""),intent:{groups:[],exact:[],focus:[],plain:false,file:false,deepResearch:false,linked:false,offline:false},recent:[],anchor:null,staged:null,
     lastMiss:null,totals:{hits:0,used:0,evaluated:0,skipped:0,changes:0},
-    route:null,window:null,tools:[],sdk:null,skills:[],incomplete:false,step:null,turn:null,fault:false}
+    route:null,window:null,tools:[],sdk:null,baseSize:0,skills:[],incomplete:false,step:null,turn:null,fault:false}
 }
 
 // First nonblank text/reasoning delta, never a network-level first byte.
@@ -63,10 +63,24 @@ function fold(s,event) {
     case "system/message": {
       const {source,content} = d.message
       if (source.kind !== "system-prompt") return s
-      const section = source.sections?.find(x=>x.name === "tools:sdk")
-      if (!section && source.sections && !source.reset) return s
-      const sdk = section?.state === "active" ? sdkIndex(content[section.contentIndex]?.text) : null
-      return {...s,sdk}
+      const section=source.sections?.find(x=>x.name==="tools:sdk")
+      const guide=source.sections?.find(x=>x.name==="context-router:ptc-guide")
+      if(!section && !guide && source.sections && !source.reset)return s
+      const prior=!source.reset && s.sdk && s.baseSize ? s.sdk.slice(0,s.baseSize).map(x=>x.name) : null
+      const base=guide ? guide.state==="active" && sdkBase(content[guide.contentIndex]?.text) : prior
+      if(section?.state==="active") {
+        const text=content[section.contentIndex]?.text
+        const sdk=sdkIndex(text,base)
+        return {...s,sdk,baseSize:sdk && usesBase(text) ? base.length : 0}
+      }
+      // DSH may publish just the changed base while the extra list is unchanged.
+      if(!section && prior && base) {
+        const extra=s.sdk.slice(prior.length)
+        const sdk=indexItems(base.map(name=>({name,chars:name.length+1})),"sdk").concat(extra)
+        if(new Set(sdk.map(x=>x.name)).size===sdk.length)return {...s,sdk,baseSize:base.length}
+      }
+      if(!section && guide && !prior && !source.reset)return s
+      return {...s,sdk:null,baseSize:0}
     }
     case "user/message": {
       const source = d.source

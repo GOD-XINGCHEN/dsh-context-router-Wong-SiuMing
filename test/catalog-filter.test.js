@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {filterCatalogDecision,selectSkillEntries,primaryDomain,domainFor} from "../catalog-filter.js"
+import {filterCatalogDecision,selectSkillEntries,primaryDomain,domainFor,requestRoute} from "../catalog-filter.js"
 
 test("history-only questions can switch domains without activating their tools",()=>{
   for (const q of ["仅按前文回答，股票价格和昨收分别是多少？","只根据上文：邮件里说了什么？","只依据本次对话，思源笔记的编号是什么？"])
@@ -192,4 +192,50 @@ test("keeps source and content private to the new decision", () => {
   assert.equal(input.messages[0].source.entries.length,entries.length)
   assert.equal(result.messages[0].source.entries.length,4)
   assert.equal(result.messages[0].source.entries.some(e=>JSON.stringify(e).includes("生成图片")),false)
+})
+
+test("past successful lookups in a recall question never mask an additional action",()=>{
+  for(const q of ["只从当前对话中回答，之前查到的最新价和上周三收盘价分别是多少？",
+    "仅基于本次对话历史，刚才搜索到的邮件里有几人？","仅按上文回答，上次查询到的天气是什么？"]) {
+    assert.equal(domainFor([user(q)]),"chat",q)
+  }
+  const prefix="只从当前对话中回答，刚才查到的股价是多少"
+  for(const action of ["并重新查一次","和现在最新的相比呢","然后生成 Excel","并发给同事",
+    "，再查询天气","；请核实行情","，请打开文件","同时下单","再上网查一次"]) {
+    const q=prefix+action+"？"
+    assert.notEqual(domainFor([user(q)]),"chat",q)
+  }
+  assert.notEqual(domainFor([user("请再查 AMD 的最新价和上周三收盘价分别是多少？")]),"chat")
+})
+
+test("latest-only replies keep revisions out without closing new tasks or comparisons",()=>{
+  const route=q=>requestRoute([user(q)])
+  for(const q of ["仅凭聊天记录，甲、乙的最新项目编号分别是什么？","只从本次对话里回答，最新的会议地点是什么？"]) {
+    const r=route(q)
+    assert.equal(r.domain,"chat",q)
+    assert.equal(r.boundedRecap,"latest",q)
+    assert.equal(r.text,q)
+  }
+  for(const q of ["仅凭聊天记录，原来的编号和最新编号分别是什么？","仅用上文对比一下新旧地点",
+    "仅按前文，最初和最新的人数是多少？","只从当前对话中回答，历史版本的最新编号是什么？"])
+    assert.notEqual(route(q).boundedRecap,"latest",q)
+  for(const q of ["仅凭聊天记录，重新查笔记的最新编号是什么？","仅凭聊天记录，检索最新项目编号是什么？",
+    "仅根据前文，按最新人数计算并通知所有人一共多少份？","只用前文回答，打开最后一次生成的文件叫什么？",
+    "仅凭聊天记录，预订场地时最新的日期是什么？","请检索笔记，最新编号是什么？",
+    "只用上文回答，最后一次生成的文件叫什么？发给我。"])
+    assert.notEqual(route(q).domain,"chat",q)
+  for(const q of ["只根据前文，首次生成的文件叫什么？","仅按前文，按最新数量合计两个班一共多少件？"])
+    assert.equal(route(q).domain,"chat",q)
+})
+
+test("supplied details and mental arithmetic do not suppress an explicit operation",()=>{
+  const phrases=["志愿者聚会在北楼，代号雪松，先复述代号和地点。",
+    "每位嘉宾三份材料，另备 8 份，一共几份？","不重新查，按最终人数每人一张，另加 3 张，合计多少张？",
+    "见面地点改到南楼，写一句通知，带上最新地点和人数。"]
+  for(const q of phrases) {
+    assert.equal(domainFor([user(q)]),"chat",q)
+    for(const prefix of ["查看邮件，","预约会议室，","把结果发给对方，","读取附件，","同步到日历，"])
+      assert.notEqual(domainFor([user(prefix+q)]),"chat",prefix+q)
+  }
+  assert.notEqual(domainFor([user("写一句通知，带上最新地点和人数。")]),"chat")
 })

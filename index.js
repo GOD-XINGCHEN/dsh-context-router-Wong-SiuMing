@@ -44,9 +44,11 @@ function estimateMeter(ctx) {
         source:{kind:"context-router-resume-read"},
         content:[{type:"text",text:"<system-reminder>For this continuation, use the current "+name+" instructions already in view. Reload if required, changed or incomplete. Fetch the requested data afresh.</system-reminder>"}]
       }),
-      recap:()=>host("dsh-llm").createUserMessage({
+      recap:latest=>host("dsh-llm").createUserMessage({
         source:{kind:"context-router-recap"},
-        content:[{type:"text",text:"<system-reminder>本次摘要按用户列出的字段逐项给出最终值。只填所问的值，不附加未要求的标题、来源、括注或举例，也不要复述排除项。</system-reminder>"}]
+        content:[{type:"text",text:latest
+          ? "<system-reminder>仅按本次对话逐项回答所问的最新值，不附带已被更正的旧值。无法确定时如实说明，不猜测。</system-reminder>"
+          : "<system-reminder>本次摘要按用户列出的字段逐项给出最终值。只填所问的值，不附加未要求的标题、来源、括注或举例，也不要复述排除项。</system-reminder>"}]
       }),
       filename:(supplied,ptc,binding,again,field)=>host("dsh-llm").createUserMessage({
         source:{kind:"context-router-filename"},
@@ -106,12 +108,12 @@ export async function apply(ctx,config={}) {
   const stateSchema = z.object({...times,carried:b,repair:b,repairUsed:b,interrupted:b,start:n,turn:n,step:n,conflict:b,fault:b,incomplete:b,
     anchor:lock,staged:lock,actual:z.array(str),learned:z.array(str),pending:z.array(z.object({id:str,time:n})),recent:z.array(z.array(str)),project:z.array(str),
     intent:z.object({groups:z.array(str),exact:z.array(str),focus:z.array(str),plain:b,file:b.optional(),deepResearch:b.optional(),linked:b,offline:b}),route:z.object({provider:str,model:str}).nullable(),
-    tools:z.array(entry),sdk:z.array(entry).nullable(),skills:z.array(entry)})
+    tools:z.array(entry),sdk:z.array(entry).nullable(),baseSize:count,skills:z.array(entry)})
   const calibration=z.object({samples:n,confidence:z.enum(["low","medium"]),lower:n.optional(),upper:n.optional(),
     source:z.enum(["auto","learning"]).optional()})
   const viewSchema = z.object({...times,calibration:calibration.optional(),inputTotal:n,untracked:b,routeState:str,provider:str.nullable(),model:str.nullable(),mode:str,
     tools:n,skills:n,items:z.array(entry.extend({used:b}))})
-  await ctx.sessionProjections.register({key:"dshContextRouter",stateVersion:11,stateSchema,init,apply:reduceRuntime,
+  await ctx.sessionProjections.register({key:"dshContextRouter",stateVersion:12,stateSchema,init,apply:reduceRuntime,
     wire:{summary:false,viewSchema,view}})
   mountRouting(ctx,meter,auto)
 }

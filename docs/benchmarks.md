@@ -2,6 +2,45 @@
 
 [中文首页](../README.md) · [English](../README.en.md)
 
+## v0.16.5 · DeepSeek Flash · 2026-12-30 (UTC+8)
+
+使用 DSH 0.3.0-rc.5 和真实 DeepSeek Flash。每种模式分别运行全量、v0.16.4 和 v0.16.5 三组独立会话，每组四段，每段 28 轮，逐轮轮换请求顺序。共 672 轮、1,153 次模型请求。48 个业务工具和 20 项技能全部模拟，导出与交付只校验参数和回执。第 25–27 轮限定只用对话记录，两段采用不同说法，第 28 轮要求重新查询。PTC 程序仅支持测试器可验证的调用子集。
+
+按回执累计每次请求的全部输入，包括历史和缓存读取。未命中量为输入减缓存读取，命中率按总量计算。节省率为 1 减候选输入与同模式基线输入之比。命中量和节省率都不能直接换算成费用。基础判分核对答案要点、指定操作及其输入，排除混入其他主题的摘要。加严判分同时检查意外操作、重复调用、错误、误载技能、文件名格式、未请求交付及纯问答的额外请求。
+
+Each mode ran four independent 28-turn conversations per build on DSH 0.3.0-rc.5. We rotated request order across the full catalog, v0.16.4 and v0.16.5 for each turn. DeepSeek Flash served 1,153 requests across 672 turns. All 48 business tools and 20 skills were synthetic. Export and delivery checks used simulated receipts. The test runtime accepts a limited subset of PTC programs. Turns 25–27 asked for recall only, with alternate wording in two conversations. Turn 28 requested fresh data.
+
+Input includes history and cache reads. The hit rate is total cache reads divided by total input. Uncached input is the difference. Savings use the indicated baseline in the same mode. The strict score also checks for errors, unexpected or duplicate actions, incorrect skill loads, filename formatting, unsolicited delivery and extra requests for text-only answers. Token savings do not predict billing savings.
+
+| 模式 / Mode | 对照 / Build | 答对 / Correct | 加严 / Strict | 输入 / Input | 缓存命中 / Hit rate | 未命中 / Uncached | 输出 / Output | 请求 / Calls |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| PTC | 全量 / Full | 111/112 | 107/112 | 1,719,430 | 96.39% | 62,086 | 13,941 | 192 |
+| PTC | 0.16.4 | 112/112 | 112/112 | 1,249,938 | 95.42% | 57,234 | 11,777 | 180 |
+| PTC | **0.16.5** | **112/112** | **112/112** | **1,096,146** | **95.39%** | **50,514** | **11,470** | **180** |
+| 标准 / Standard | 全量 / Full | 111/112 | 109/112 | 1,871,546 | 96.49% | 65,722 | 12,875 | 201 |
+| 标准 / Standard | 0.16.4 | 112/112 | 112/112 | 894,179 | 82.57% | 155,875 | 9,789 | 200 |
+| 标准 / Standard | **0.16.5** | **112/112** | **112/112** | **925,605** | **82.67%** | **160,421** | **10,606** | **200** |
+
+PTC 相对全量少输入 **36.25%**，上一版少输入 27.31%。新版比上一版少 153,792 个输入 token（12.30%），四段分别少 39,289、24,738、28,357 和 61,408。未命中量少 6,720（11.74%），命中率从 95.42% 到 95.39%。两版均有 75 次含 SDK 的系统更新，这些更新的正文合计从 79,210 缩至 40,506 个字符。四次首请求合计输入从 9,101 降至 8,568。两版各完成 68/68 次操作，含 16 次导出和 4 次交付。20/20 项首次配套技能读取完整，无重复读取。
+
+标准模式相对全量少输入 **50.54%**，本次比 v0.16.4 多输入 31,426（3.51%），输出增加 817。固定相同回复回放时，标准模式 200 次请求的新旧版本内容一致。真实模型回复会随会话变化，后续请求又会携带此前的回复。本轮没有证据表明标准模式进一步节省。
+
+PTC used **36.25%** less input than the full catalog, up from 27.31% in v0.16.4. It used 153,792 fewer input tokens than v0.16.4 (12.30%) and 6,720 fewer uncached tokens (11.74%). Both builds sent 75 system updates containing the SDK. Their combined text shrank from 79,210 to 40,506 characters. First requests across four sessions fell from 9,101 to 8,568 tokens in total. Each routed PTC build completed all 68 requested operations, including 16 exports and four handoffs, with all 20 first skill loads complete. Total turn time was similar at 103.53 and 104.02 seconds.
+
+Standard used **50.54%** less input than the full catalog but 3.51% more than v0.16.4. All 200 Standard requests matched between builds when we replayed fixed replies. Live outputs increased by 817 tokens, and later requests included earlier replies. The run does not establish a Standard improvement.
+
+### 另测 32 轮 / Separate 32-turn stress test
+
+另跑一组 32 轮 PTC 压力对话，覆盖多次更正、历史回顾、主动刷新、连续导出与明确交付。首测全量、v0.16.4 和初稿的输入分别为 492,959、1,658,703、597,048，加严通过 32、31、31 轮。初稿第 29 轮在三个正确编号之外附带了过期编号。收紧已有信息复述、合计和只问最新值的识别后，以相同题目和判据交替复测两版。v0.16.4 与 v0.16.5 分别为 1,679,020 和 382,607 输入，未命中 55,340 和 15,631，命中率 96.70% 和 95.91%，模型请求 59 和 53 次。基础均通过 32/32，加严为 30/32 和 32/32。旧版有两轮重复查询。新版 21/21 次操作正确，配套技能首次完整读取 5/5。旧版在 6 轮重新展示全量工具，长历史放大了开销。该组已用于调试，77.21% 的降幅只适用于此组，单列且不合并到主结果。
+
+The first draft returned a superseded ID alongside the three requested IDs. We adjusted how the router recognizes supplied facts, arithmetic and requests for the latest values in the conversation. A paired rerun used the same 32 tasks and scoring criteria. v0.16.4 and v0.16.5 used 1,679,020 and 382,607 input tokens respectively. Uncached input fell from 55,340 to 15,631. Both answered 32/32 correctly. The strict score rose from 30/32 to 32/32. The older build exposed the full catalog on six turns and repeated two lookups. This diagnostic set informed tuning, so we report the 77.21% reduction separately.
+
+### 验证范围 / Verification scope
+
+原题实测后的改动以固定回复检查，180 次 PTC 请求与实测候选一致。开源版和本地实测版在两套题上的 233 次 PTC、258 次标准模式请求也逐项一致。离线回放只核对请求内容，不计为新的模型实测。上述结果受任务分布、模型输出和缓存状态影响。
+
+After tuning, all 180 PTC requests on the original scenarios matched the measured candidate under fixed replies. The source build and the tested local build also matched across 233 PTC and 258 Standard requests on both sets. These offline checks compare request contents only. Results vary with the workload, model output and cache state.
+
 ## v0.16.3 · 长对话 / Long conversations
 
 每个版本、每种模式独立运行四段 28 轮对话，覆盖资料更正、跨领域查询、表格导出和交付。第 25–27 轮只回顾对话，其中两组改用不同措辞，第 28 轮重新查询天气。DSH 0.3.0-rc.5，真实 DeepSeek Flash，48 个模拟业务工具与 20 项模拟技能。没有访问真实业务账号或交付实际文件。

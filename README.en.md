@@ -8,11 +8,11 @@
 
 Standard and PTC modes keep DSH permission checks in place. PTC built-ins stay available. Unclear tasks may keep the full catalog. The model can request missing tools with `context_router_expand`.
 
-**v0.16.4** checks calls and results on the visible conversation branch before suggesting reuse. An exact MCP request also keeps recognized connection helpers. The panel distinguishes estimated overhead from savings and selects the closest comparable input for calibration.
+**v0.16.5** separates PTC instructions, tool types and the active list of names. DSH can reuse unchanged declarations on the visible branch. Explicit requests for fresh data still go through the current host permissions.
 
 ## Install
 
-Source version 0.16.4 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
+Source version 0.16.5 supports DSH 0.3.0-rc.4 / 0.3.0-rc.5 / 0.4.0-alpha.1. Use a Node.js version supported by your DSH release.
 
 ### 1. Initialize a separate Web profile
 
@@ -78,7 +78,18 @@ Both requests must finish without tool calls. If omitted tools and skills total 
 
 Provider input includes history and cache activity. Estimated savings cover omitted declarations, newly sent skill summaries and optional guidance. Treat this as an estimate of tokens saved, separate from billing. Missing records show a dash.
 
-### Long conversations with DeepSeek Flash and GPT-6.3 Astra
+### v0.16.5 long conversations with DeepSeek Flash
+
+Each mode and build ran four 28-turn conversations. Both v0.16.4 and v0.16.5 passed 112/112 strict checks per mode. Input includes history and cache reads.
+
+| Mode | Full input | v0.16.4 | v0.16.5 | Change vs. full | Change vs. v0.16.4 |
+|---|---:|---:|---:|---:|---:|
+| PTC | 1,719,430 | 1,249,938 | 1,096,146 | −36.25% | −12.30% |
+| Standard | 1,871,546 | 894,179 | 925,605 | −50.54% | +3.51% |
+
+Uncached PTC input fell from 57,234 to 50,514. The hit rate moved from 95.42% to 95.39%. Standard requests matched under fixed replies while live input varied. [Method, cache metrics and a separate 32-turn stress test](docs/benchmarks.md)
+
+### Earlier runs with DeepSeek Flash (v0.16.3) and GPT-6.3 Astra (v0.16.2-rc.1)
 
 ![112 turns per mode. Standard input fell from 1,882,198 to 893,429 tokens. PTC input fell from 1,780,626 to 1,216,983.](docs/benchmark-en.svg)
 
@@ -90,7 +101,7 @@ Provider input includes history and cache activity. Estimated savings cover omit
 
 Standard cache hit rates ranged from 82.43% to 82.90% across the four conversations. Over 12 recall turns, business tool declarations fell from 32 with RC7 to zero. PTC kept its built-ins and used the same number of model requests as RC7.
 
-The full baseline and RC9 routing logic shipped in this release ran in separate batches with DeepSeek Flash, 48 simulated business tools and 20 simulated skills. Input includes history and cache reads. Token reductions do not predict billing savings. [Method, comparisons and limits](docs/benchmarks.md)
+The full baseline and RC9 routing logic shipped in v0.16.3 ran in separate batches with DeepSeek Flash, 48 simulated business tools and 20 simulated skills. Input includes history and cache reads. Token reductions do not predict billing savings. [Method, comparisons and limits](docs/benchmarks.md)
 
 ## Data and permissions
 

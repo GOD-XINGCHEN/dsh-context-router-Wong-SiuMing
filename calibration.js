@@ -2,7 +2,7 @@
 import {createHash,randomUUID} from "node:crypto"
 import {mkdir,open,writeFile,rename,unlink} from "node:fs/promises"
 import {join,isAbsolute} from "node:path"
-import {sdkIndex} from "./router.js"
+import {sdkBase,sdkIndex} from "./router.js"
 
 const hour=3600000
 const count=x=>Number.isSafeInteger(x)&&x>=0
@@ -16,7 +16,7 @@ function measure(session,end,r,meter,hidden,catalogRows) {
   if(!meter || !count(end.seq) || end.seq>128 || end.data?.step!==1 || end.data.turn!==1 ||
      session.inheritedEventCount>0 || !count(r?.estimatedSaved) || !count(r.removed) ||
      !count(r.mcp) || r.mcp>r.removed || !count(r.sections)) return
-  let header,context,response,users=0,skills=[],skillCost=0,other=0,sdk,started=false,hasCatalog=false
+  let header,context,response,users=0,skills=[],skillCost=0,other=0,sdk,base,sdkText,started=false,hasCatalog=false
   for(let i=0;i<end.seq;i++) {
     const e=session.eventAt(i)
     if(!e) return
@@ -61,7 +61,14 @@ function measure(session,end,r,meter,hidden,catalogRows) {
           if(++users>1 || msg.content.length!==1 || msg.content[0].text.length>256) return
         } else if(source.kind==="system-prompt") {
           const part=source.sections?.find(x=>x.name==="tools:sdk"&&x.state==="active")
-          if(part) sdk=msg.content[part.contentIndex]?.text
+          if(part) {
+            sdk=msg.content[part.contentIndex]?.text
+            const guide=source.sections.find(x=>x.name==="context-router:ptc-guide" && x.state==="active")
+            base=guide && sdkBase(msg.content[guide.contentIndex]?.text)
+            sdkText=base ? source.sections.filter(x=>x.state==="active" &&
+              (x===guide || x===part || x.name.startsWith("context-router:ptc-type:")))
+              .map(x=>msg.content[x.contentIndex].text).join("\n\n") : sdk
+          }
         } else if(source.kind!=="runtime-context") return
         const size=meter.message(msg)
         if(!count(size)) return
@@ -82,7 +89,7 @@ function measure(session,end,r,meter,hidden,catalogRows) {
   const ptc=header.tools.some(x=>x.name==="run_code"),mode=ptc?"ptc":"native"
   if(ptc && (header.tools.length!==1 || !sdk) || !ptc && sdk) return
   if(r.basis && r.basis.mode!==mode) return
-  const visible=ptc?sdkIndex(sdk):header.tools
+  const visible=ptc?sdkIndex(sdk,base):header.tools
   if(!visible?.length) return
   const names=[...new Set([...visible.map(t=>t.name),...hidden])].sort()
   const entries=(catalogRows??skills).map(s=>s.name).sort()
@@ -93,7 +100,7 @@ function measure(session,end,r,meter,hidden,catalogRows) {
   const extra=r.estimatedSaved-omitted
   if(![tools,catalog,omitted,extra].every(count) || extra>Math.max(16,omitted/10) || (r.estimatedSaved>0 && omitted<128)) return
   if(!omitted && (r.removed || r.sections)) return
-  const cost=ptc?meter.system(sdk):meter.declared(header.tools)
+  const cost=ptc?meter.system(sdkText):meter.declared(header.tools)
   const remainder=other-(ptc?cost:0)+extra
   if(![cost,remainder,cost+tools,skillCost+catalog].every(count)) return
   return {key:key(route,mode),input,other:remainder,extra,

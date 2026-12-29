@@ -1,7 +1,7 @@
 // Conservative native request gate. It never stores message text; text is
 // inspected synchronously and discarded after deciding whether to arm a mask.
 import {isDeepStrictEqual} from "node:util"
-import {sdkIndex} from "./router.js"
+import {sdkBase,sdkIndex} from "./router.js"
 import {selectToolEntries} from "./catalog-filter.js"
 const invocation = /^(?:使用|调用|请使用|use|call)\s+([A-Za-z0-9_.-]+)(?:\s+(?:工具|tool))?[。.!！]?\s*$/i
 
@@ -321,7 +321,7 @@ function nativeRecall(agent,message) {
 
 function capture(r,text="") {
   release(r)
-  r.removed=0;r.mcp=0;r.omittedSections=0;r.plan=null
+  r.removed=0;r.mcp=0;r.omittedSections=0;r.plan=null;r.allTypes=false
   r.toolEstimate=0;r.sdkDelta=0;r.sectionEstimate=0;r.skillEstimate=0;r.estimateMode=null
   if (!r.domain && !text && !r.tools.length && !r.extra.size) return
   try {
@@ -337,7 +337,12 @@ function capture(r,text="") {
       priorExport(agent.session,r.handoff,r.handoff.tool,r.turn,ptc)
     if(handoff && !r.domain) r.domain="spreadsheet"
     const plan=toolPlan(before,r.domain,text,r.tools.filter(n=>!r.extra.has(n)),r.extra)
-    if (!plan.active) return
+    if (!plan.active) {
+      // A valid plain-text request without a routing match can still share
+      // declarations. Explicit full requests and unsafe inputs have no text.
+      r.allTypes=!!(ptc && text && !r.skip && !r.expanded)
+      return
+    }
     // A confirmed, explicitly requested present-only handoff can keep the
     // fixed tool set. Never hide an unknown helper or a requested expansion.
     if(handoff &&
@@ -424,7 +429,11 @@ function fixedPrefix(body,allowed,order) {
 
 // Share only byte-identical rendered types, including field documentation.
 // Keep the binding, its own description and its actual validation unchanged.
-function compactSdk(text, selected, exporting, order) {
+function exportHint(line) {
+  return line.replace(/^    (?:format|response_format|responseFormat)\?: "(?:json|text)"(?: \| "(?:json|text)")?;$/gm,
+    "$& // Only listed values. Omit if unsure.")
+}
+function compactSdk(text, selected, exporting, order, pack) {
   if(text.includes(opaqueSignature)) {
     if(!sdkIndex(text)?.some(t=>t.name==="context_router_expand")) return text
     return text.replace(opaqueSignature,signature(expandRules,expandType))
@@ -438,8 +447,18 @@ function compactSdk(text, selected, exporting, order) {
   if(maps>0 && text.endsWith(footer+"\n"+'```') && text.indexOf(footer)===text.lastIndexOf(footer))
     text=text.slice(0,maps)+footer+text.slice(maps,-footer.length-4)+text.slice(-4)
   const allowed=new Set(selected)
+  if(pack && maps>0) {
+    const start=text.indexOf(sdkOpening)
+    const header=text.slice(start+sdkOpening.length,text.indexOf("interface ToolArgsMap {\n"))
+    if(start>=0 && start===text.lastIndexOf(sdkOpening) && header===sdkPrelude+footer+"\n\n" &&
+       text.endsWith("\n}"+endFence) && !text.includes("interface ToolOutputMap {}")) {
+      pack.header=header
+      pack.selected=allowed
+      pack.exporting=exporting
+    }
+  }
   for(const type of ["ToolArgsMap","ToolOutputMap"]) {
-    if(!allowed.size && type==="ToolOutputMap") break
+    if(!allowed.size && type==="ToolOutputMap" && !pack?.header) break
     const marker="\ninterface "+type+" {\n"
     const start=text.indexOf(marker)
     if(start<0 || start!==text.lastIndexOf(marker)) continue
@@ -448,6 +467,8 @@ function compactSdk(text, selected, exporting, order) {
     const body=text.slice(from,end)
     const ordered=fixedPrefix(body,allowed,order)
     const typed=type==="ToolArgsMap" ? ordered.replace(opaqueExpand,typedExpand) : ordered
+    if(pack?.header && text.startsWith(type==="ToolArgsMap"?"\n}\n\ninterface ToolOutputMap {\n":"\n}"+endFence,end))
+      pack[type]=sdkRows(typed)
     const member=/^  ("[\w$.-]+"|[A-Za-z_$][\w$]*): (\{\n(?:    [^\n]*\n)+  \}(?: & Record<string, JsonValue>)?);$/gm
     const counts=new Map(), seen=new Map(), aliases=[]
     if(allowed.size>=3) for(const [,key,schema] of typed.matchAll(member)) {
@@ -464,8 +485,7 @@ function compactSdk(text, selected, exporting, order) {
         // A file extension is often not a valid response enum. Annotate only
         // top-level optional parameters with a closed set of literal choices.
         if(exporting && type==="ToolArgsMap") {
-          line=line.replace(/^    (?:format|response_format|responseFormat)\?: "(?:json|text)"(?: \| "(?:json|text)")?;$/gm,
-            "$& // Only listed values. Omit if unsure.")
+          line=exportHint(line)
         }
         if(schema.length<96) return line
         const first=seen.get(schema)
@@ -499,9 +519,108 @@ const evidenceName="context-router:evidence"
 const evidenceOrder=5010
 const guideName="context-router:ptc-guide"
 
-// Give bulky built-ins stable definitions without splitting the live list
-// of names. Only the two recognized host interfaces may use these aliases.
+// Accept only the exact host prelude and footer. Other layouts keep the
+// original map or signature presentation.
 const sdkOpening="Program-only SDK bindings:\n\n```ts\n"
+const sdkPrelude="type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }\n\ndeclare class Image { private constructor(); readonly attachmentId: string; readonly path: string; readonly width: number; readonly height: number; }\n\ndeclare function inspect(...values: unknown[]): void;"
+// The host retains unchanged system sections on the visible branch. Keep
+// type declarations separate from availability. Only the latest ToolName
+// union grants a name in the SDK, and ToolStep remains authoritative.
+const typePrefix="context-router:ptc-type:"
+const activeSdk=sdkOpening+"type ToolName=keyof PtcBase"
+const endFence="\n\x60\x60\x60"
+const typeLine="\n\ntype ToolName = keyof ToolOutputMap\n\n"
+const skillRule="Before acting on a required skill, inspect its full instructions in run_code and read them before calling business tools. Do not batch a first skill load with the task. Reuse complete, current instructions already visible unless a reload is requested or required."
+
+// Fold only generated whitespace. Keep quoted strings, comments and line
+// comment terminators verbatim, including descriptions on nested fields.
+function tightType(s) {
+  return s.replace(/"(?:[^"\\\n]|\\.)*"|\/\*\*[^\n]*?\*\/|\/\/[^\n]*\n[ ]*|[ \n]+/g,(x,i)=>{
+    if(x[0]==='"' || x.startsWith("/*")) return x
+    if(x.startsWith("//")) return x.trimEnd()+"\n"
+    return /[\w$]/.test(s[i-1]??"") && /[\w$]/.test(s[i+x.length]??"") ? " " : ""
+  })
+}
+
+const formatRule=" // Optional output format: only listed values. Omit if unsure."
+// Intern identical object types within the fixed or the current extra
+// declarations. The full field docs are part of the key. Each assembly
+// rebuilds the table; DSH alone decides which sections need transmission.
+function typeTable(pairs,stem) {
+  const entries=new Map(), aliases=[]
+  const members=pairs.map(pair=>pair.map(row=>{
+    const start=row.line.lastIndexOf("\n  "+row.key+": ")+1
+    const field=start+row.key.length+4
+    const prefix=tightType(row.line.slice(0,field))
+    const value=tightType(row.line.slice(field,-1))
+    let entry=entries.get(value)
+    if(!entry) entries.set(value,entry={value,count:0})
+    entry.count++
+    return {prefix,entry}
+  }))
+  for(const entry of entries.values()) {
+    if(!entry.value.startsWith("{") || entry.value.length<48 ||
+       entry.count<2 && !(stem==="P" && entries.size<=2 && entry.value.length>=128))continue
+    entry.ref=stem+(aliases.length+1)
+    aliases.push("type "+entry.ref+"="+entry.value+";")
+  }
+  const render=rows=>[stem==="F"?"PtcBase":"PtcIn","PtcOut"].map((type,i)=>{
+    const lines=rows.map(pair=>{
+      const {prefix,entry}=pair[i]
+      return prefix+(entry.ref??entry.value)+";"
+    })
+    return "interface "+type+"{\n"+lines.join("\n")+"\n}"
+  }).join("\n")
+  return {aliases,members,render}
+}
+
+function splitTypes(guide,header,pairs,sections,hint) {
+  const core=[],more=[]
+  for(const pair of pairs) (fixed.has(pair[0].name)?core:more).push(pair)
+  if(!core.length || !header.includes(typeLine) || sections.some(s=>s.name?.startsWith(typePrefix)))return
+  if(core.some(([x])=>x.name==="skill"))guide+="\n\n"+skillRule
+  const explanation="Use only current ToolName bindings: PtcBase plus the latest extras. All other signatures are inactive. Updated types replace earlier ones."
+  const start=guide+"\n\n"+explanation+"\n\x60\x60\x60ts\n"
+  const built=typeTable(core,"F"),extra=typeTable(more,"P")
+  const visible="interface PtcIn extends PtcBase{}\ntype ToolArgsMap=Pick<PtcIn,ToolName>;\ntype ToolOutputMap=Pick<PtcOut,ToolName>;"
+  const common=header.replace(typeLine,"\n\n").trim().split("\n\n").map(tightType).join("\n")
+  const shared=start+[common,visible,...built.aliases,built.render(built.members)].join("\n")+endFence
+  const entries=[]
+  if(extra.aliases.length)entries.push({
+    name:typePrefix+"@types",order:4999,interpolate:false,
+    replacement:"Updated types:",text:"\x60\x60\x60ts\n"+extra.aliases.join("\n")+endFence
+  })
+  for(const [i,pair] of more.entries())entries.push({
+    name:typePrefix+pair[0].name,order:4999,interpolate:false,
+    replacement:"Updated signature:",
+    text:"\x60\x60\x60ts\n"+extra.render([extra.members[i]])+endFence
+  })
+  const extraNames=more.map(([x])=>"|"+JSON.stringify(x.name)).join("")
+  const active=activeSdk+extraNames+";"+(hint?formatRule:"")+endFence
+  return {guide:shared,entries,active}
+}
+
+function packedSdk(guide,pack,sections) {
+  const {header,ToolArgsMap:args,ToolOutputMap:out,selected,exporting}=pack
+  if(!header || !args?.length || args.length!==out?.length || args.length>256)return
+  const names=new Set(args.map(x=>x.name))
+  if(names.size!==args.length)return
+  const pairs=[]
+  let hint=false
+  for(let i=0;i<args.length;i++) {
+    const a=args[i],b=out[i]
+    if(a.key!==b.key || a.name.length>256 || a.name==="__proto__" ||
+       !pack.all && !fixed.has(a.name) && !selected.has(a.name) ||
+       /[\x60]{3}|\r/.test(a.line+b.line))return
+    if(exporting && selected.has(a.name) && exportHint(a.line)!==a.line)hint=true
+    pairs.push([a,b])
+  }
+  const result=splitTypes(guide,header,pairs,sections,hint)
+  if(!result)return
+  const current=sdkIndex(result.active,sdkBase(result.guide))
+  if(current?.length===pairs.length && current.every(x=>names.has(x.name)))return result
+}
+
 function stableSdk(guide,text) {
   const original=[guide,text]
   if(/\bRouterFixed(?:Args|Results)\b/.test(text)) return original
@@ -535,28 +654,44 @@ function stableSdk(guide,text) {
   }
   if(original[1].length-text.length<512) return original
   text=sdkOpening+"// Fixed bindings: "+keys.join(" ")+"\n"+text.slice(startMaps)
-  if(keys.includes("skill")) guide+="\n\nBefore acting on a required skill, inspect its full instructions in run_code and read them before calling business tools. Do not batch a first skill load with the task. Reuse complete, current instructions already visible unless a reload is requested or required."
+  if(keys.includes("skill")) guide+="\n\n"+skillRule
   return [guide+"\n\nFixed types for the bindings listed in the current SDK. Each new pair of maps replaces the preceding pair. Use only current bindings:\n```ts\n"+header+definitions.join("\n\n")+"\n```",text]
 }
 
-// rc.5 appends changed SDK sections to history. Give the invariant guide
-// a separate identity, keeping the complete, current type maps together.
-// Without incremental admission the original assembly is already optimal.
-function incrementalPresentation(a,ptc) {
+// Each admission includes every currently active signature. On a normal
+// append DSH sends the changes. On a rebuild all current sections return.
+function incrementalPresentation(a,ptc,pack,r) {
   if(!Array.isArray(a?.sections) || a.sections.some(s=>s.complete)) return a
   const sections=[...a.sections]
   if(!sections.some(s=>s.name===guideName)) {
     const i=sections.findIndex(s=>s.name==="tools:sdk")
     const sdk=sections[i]
     const split=sdk?.text?.indexOf("\n\nProgram-only SDK bindings:\n\n```ts\n")??-1
-    if(ptc && split>0 && sdk.order===5000 && sdk.interpolate===false && !sdk.required && !sdk.retire &&
+    const all=!!(r?.allTypes && !r.skip && !r.expanded && r.estimateMode==="ptc")
+    if((ptc || all) && split>0 && sdk.order===5000 && sdk.interpolate===false && !sdk.required && !sdk.retire &&
       !sdk.replacement && sdk.text.startsWith("## Writing code for run_code\n") &&
       sdk.text.endsWith("\n```") &&
       ((sdk.text.includes("\ninterface ToolArgsMap {\n") && sdk.text.includes("\ninterface ToolOutputMap {\n")) ||
        (sdk.text.includes(signatureHeading) && sdkIndex(sdk.text.slice(split+2))?.length))) {
-      const [guide,text]=stableSdk(sdk.text.slice(0,split),sdk.text.slice(split+2))
-      sections.splice(i,1,{name:guideName,order:4999,interpolate:false,text:guide},{...sdk,text})
-    } else sections.push({name:guideName,order:4999,retire:true,text:"The previous run_code guide no longer applies."})
+      const before=sdk.text.slice(0,split)
+      if(all) {
+        compactSdk(sdk.text,[],false,{},pack)
+        pack.all=true
+      }
+      const packed=packedSdk(before,pack,sections)
+      const [guide,text]=packed?[packed.guide,packed.active]:stableSdk(before,sdk.text.slice(split+2))
+      const parts=[{name:guideName,order:4999,interpolate:false,text:guide},...(packed?.entries??[]),
+        {...sdk,text,...(packed?{replacement:"Current:"}:{})}]
+      const joined=parts.map(p=>p.text).join("\n\n")
+      // Do not turn an unfiltered request into a more expensive one.
+      const delta=packed && r.sdkDelta!=null ? costDelta(r,m=>m.system(sdk.text),m=>m.system(joined)) : null
+      if(!all || packed && joined.length<sdk.text.length && (delta==null || delta>0)) {
+        sections.splice(i,1,...parts)
+        if(packed)r.sdkDelta=delta==null || all ? delta : r.sdkDelta+delta
+      }
+    }
+    if(!sections.some(s=>s.name===guideName))
+      sections.push({name:guideName,order:4999,retire:true,text:"The previous run_code guide no longer applies."})
   }
   // DSH ignores retirement unless that section was actually admitted.
   if(!sections.some(s=>s.name===evidenceName)) sections.push({
@@ -567,7 +702,7 @@ function incrementalPresentation(a,ptc) {
 
 // Only remove optional, attributable add-on guidance. Host policy and unknown
 // system sections stay intact. DSH re-introduces required runtime contexts.
-export function routePresentation(a,r,bundles=[]) {
+export function routePresentation(a,r,bundles=[],pack) {
   if (!r?.plan?.active || !Array.isArray(a?.contexts) || !Array.isArray(a?.sections)) return a
   const plugins=new Set(["dsh-image-gen","genui"])
   const domains=new Set(r.domain?.split("+"))
@@ -597,7 +732,7 @@ export function routePresentation(a,r,bundles=[]) {
     if(x.name==="tools:sdk" && r.estimateMode==="ptc" && !x.required && !x.complete && !x.retire) {
       const exporting=r.exporting && ["spreadsheet","document","slides","pdf"].some(id=>domains.has(id))
       const order={prior:r.sdkOrder,previous:r.previousOrder}
-      const text=compactSdk(x.text,r.tools,exporting,order)
+      const text=compactSdk(x.text,r.tools,exporting,order,pack)
       if(order.names) r.sdkOrder=order.names
       if(text===x.text) return x
       // An extra argument hint has a cost, even if nothing was deduplicated.
@@ -1314,7 +1449,7 @@ export function mountRouting(ctx,meter,auto) {
       r.domain=follow ? last?.domain??null : [...new Set([inherited?.domain,domain].filter(Boolean).flatMap(id=>id.split("+")))].join("+")||null
       // A filename-only reply still requires a successful export. Do not
       // restrict the host's delivery tool or carry the preference forward.
-      r.boundedRecap=!!boundedRecap && r.domain==="chat"
+      r.boundedRecap=r.domain==="chat" && boundedRecap
       r.supplied=!!supplied
       r.filenameOnly=!!(r.exporting && text && !follow &&
         /(?:^|[，。；,;.!！]\s*)(?:(?:只|仅)(?:需|要)?(?:告诉我|返回|回复|输出|提供)(?:生成的|导出的|实际的)?文件名|(?:only (?:return|give me|reply with)|reply only with) (?:the )?(?:file ?name)|(?:return |reply with )?(?:the )?file ?name only)[。！.!]?\s*$/i.test(text) &&
@@ -1406,8 +1541,9 @@ export function mountRouting(ctx,meter,auto) {
     const r=current(context?.agent)
     try {
       const bundles=ctx.get?.("profileContext")?.startedBundles ?? []
-      const routed=routePresentation(a,r,bundles)
-      return context?.session ? incrementalPresentation(routed,r?.plan?.active && r.estimateMode==="ptc") : routed
+      const pack=context?.session?{}:null
+      const routed=routePresentation(a,r,bundles,pack)
+      return pack ? incrementalPresentation(routed,r?.plan?.active && r.estimateMode==="ptc",pack,r) : routed
     } catch {return a}
   },{prepend:true})
   ctx.on("agent/pre-step",async ({agent,turn,step,messages,signal},next)=>{
@@ -1431,7 +1567,7 @@ export function mountRouting(ctx,meter,auto) {
         const again=(ptc || r.plan.exportField) && !r.supplied && r.exportBinding &&
           priorExport(agent.session,sheets.get(agent.session),r.exportBinding,turn,ptc)
         hint=meter?.filename?.(r.supplied,ptc,r.exportBinding,again,r.plan.exportField)
-      } else if(initial && r.boundedRecap && !r.gap && !r.extra.size) hint=meter?.recap?.()
+      } else if(initial && r.boundedRecap && !r.gap && !r.extra.size) hint=meter?.recap?.(r.boundedRecap==="latest")
       else if(initial && r.reuse) hint=meter?.reuse?.()
       const charge=hint=>{
         const cost=estimate(r,m=>m.message(hint))

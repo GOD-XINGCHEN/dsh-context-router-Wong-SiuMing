@@ -39,6 +39,50 @@ events[1].data.message=createMessage({role:"system",...events[1].data.message})
 for(const i of [2,3])events[i].data=createUserMessage(events[i].data)
 for(const i of [6,13])events[i].data.message=createAssistantMessage({content:[],source:events[i].data.message.source})
 const session=(events,id="fixture")=>new ArraySessionData({header:mod("dsh-session").buildSessionHeader(id,{}),inheritedEventCount:0,events},ctx.sessionData)
+// Compare the declarations DSH generated for this exact ToolStep with the
+// full set of sections the host would admit on a cold start or rebuild.
+// Whitespace between tokens may change. Strings, comments and types may not.
+function checkTypes(raw,sections) {
+  const sdk=sections.find(x=>x.name==="tools:sdk").text
+  const guide=sections.find(x=>x.name==="context-router:ptc-guide").text
+  assert(guide.startsWith(raw.split("\n\nProgram-only SDK bindings:")[0]+"\n\n"))
+  const types=sections.filter(s=>s.name.startsWith("context-router:ptc-type:"))
+  const ts=[{text:guide},...types].map(s=>s.text.split("\x60\x60\x60ts\n").at(-1).split("\n\x60\x60\x60")[0]).join("\n")
+  const aliases=new Map()
+  for(const [,key,value] of ts.matchAll(/^type ([FP]\d+)=(.+);$/gm)) {
+    assert(!aliases.has(key))
+    aliases.set(key,value)
+  }
+  const {sdkBase,sdkIndex}=require(path.join(bundle,"router.js"))
+  const names=sdkIndex(sdk,sdkBase(guide)).map(x=>x.name).sort()
+  assert.equal(guide.includes("Do not batch a first skill load"),names.includes("skill"))
+  const tokens=s=>s.match(/"(?:[^"\\]|\\.)*"|\/\*\*.*?\*\/|[\w$]+|[^\s]/g)
+  for(const [type,name] of [["ToolArgsMap","PtcIn"],["ToolOutputMap","PtcOut"]]) {
+    assert(ts.includes("type "+type+"=Pick<"+name+",ToolName>;"))
+    const original=raw.split("interface "+type+" {\n")[1].split("\n}")[0]
+    const expected=new Map()
+    for(const line of original.split(/(?<=;)\n(?=  (?:\/\*\* |"[\w$.-]+"|[\w$]+: ))/)) {
+      const key=line.match(/^  ("[\w$.-]+"|[\w$]+): /m)[1].replaceAll('"',"")
+      expected.set(key,tokens(line))
+    }
+    const found=new Map()
+    for(const block of ts.replace("\ninterface PtcBase{","\ninterface PtcIn{").split("interface "+name+"{\n").slice(1)) {
+      for(const row of block.split("\n}")[0].split("\n")) {
+        const [,head,key,body]=/^((?:\/\*\* .*? \*\/)?)("[\w$.-]+"|[\w$]+):(.+);$/.exec(row)
+        const name=key.replaceAll('"',"")
+        assert(!found.has(name))
+        if(name==="context_router_expand" && type==="ToolArgsMap" && expected.get(name).includes("unknown")){
+          assert.match(head,/Only request a missing binding/)
+          assert.equal(body,"{query?:string;full?:boolean}")
+        } else assert.deepEqual(tokens(head+key+":"+(aliases.get(body)??body)+";"),expected.get(name),type+"."+name)
+        found.set(name,true)
+      }
+    }
+    assert.deepEqual([...found.keys()].sort(),names)
+    assert.deepEqual([...expected.keys()].sort(),names)
+  }
+}
+
 function interleave(snapshot){
   const a=session([],"fixture-a"),b=session([],"fixture-b")
   const push=(data,e,seq)=>{
@@ -110,6 +154,8 @@ async function verifyRoot(ptc) {
     const assembly=await scope.ctx.systemPrompt.assemble({agent,scope:agent,modelSelection:selection,toolStep,signal,...(admit?{session:agent.session}:{})})
     if(ptc && admit) {
       const guide=assembly.sections.find(x=>x.name==="context-router:ptc-guide")?.text
+      if(assembly.sections.find(x=>x.name==="tools:sdk")?.text.includes("\ntype ToolName="))
+        checkTypes(root.renderSdk(toolStep),assembly.sections)
       if(guide?.includes("interface RouterFixedArgs {")) {
         const flat=await scope.ctx.systemPrompt.assemble({agent,scope:agent,modelSelection:selection,toolStep,signal})
         const full=flat.sections.find(x=>x.name==="tools:sdk").text
@@ -132,13 +178,19 @@ async function verifyRoot(ptc) {
     const d=await dispatch.waterfall("agent/pre-step",{turn,step,messages,signal,modelSelection:selection},async()=>({kind:"enter",messages}))
     const pinned=ptc?root.bindings(agent,toolStep):toolStep.declarations
     const entries=pinned.map(t=>t.name)
-    if(ptc)assert.deepEqual(require(path.join(bundle,"router.js")).sdkIndex(assembly.sections.find(s=>s.name==="tools:sdk").text).map(t=>t.name).sort(),entries.slice().sort())
+    if(ptc) {
+      const {sdkIndex,sdkBase}=require(path.join(bundle,"router.js"))
+      const fixed=sdkBase(assembly.sections.find(s=>s.name==="context-router:ptc-guide")?.text)
+      assert.deepEqual(sdkIndex(assembly.sections.find(s=>s.name==="tools:sdk").text,fixed).map(t=>t.name).sort(),entries.slice().sort())
+    }
     assert.equal((ptc?root.bindings(agent):c.tools.getAll(agent)).length,all.length+2)
     const trigger=events("step/start",{turn,step})
     const stats=pluginStats(trigger)
     const snapshot=d.messages.find(m=>m.source.kind==="skill-catalog")?.source.routerStep
     if(snapshot) assert.equal(snapshot.estimatedSaved,stats.estimatedSaved)
-    if(calibrationInput && ptc) {
+    if(calibrationInput && ptc && admit) {
+      for(const {message} of assembly.systemUpdates(false))events("system/message",{message})
+    } else if(calibrationInput && ptc) {
       const {message}=sdk(assembly.sections.find(s=>s.name==="tools:sdk").text).data
       events("system/message",{message:createMessage({role:"system",...message})})
     }
@@ -578,6 +630,12 @@ async function verifyRoot(ptc) {
     assert.match(search.sdkText,/tools\.mcp__mail__search: \(args:/)
     assert.match(search.sdkText,/tools\.skill: \(args:/)
     assert(!search.sdkText.includes("tools.mcp__mail__send:"))
+  } else if(ptc && search.sdkText.includes("\ntype ToolName=")) {
+    assert.match(search.guideText,/interface PtcBase\{/)
+    assert.match(search.guideText,/\bskill:/)
+    assert.match(search.sdkText,/"mcp__mail__search"/)
+    assert(!search.guideText.includes("mcp__mail__search"))
+    assert(!search.sdkText.includes("mcp__mail__send"))
   } else if(ptc){
     assert.match(search.guideText,/RouterFixedArgs/)
     assert.match(search.sdkText,/ToolArgsMap extends RouterFixedArgs/)
@@ -913,6 +971,34 @@ async function verifyRoot(ptc) {
         end(189)
       }
     }
+    fresh("past-lookup")
+    start(188)
+    const recalled=await step(188,1,"只从当前对话中回答，上次查到的最新价和昨收分别是多少？",()=>answer(188))
+    assert(!recalled.entries.includes("stock_price") && !recalled.entries.includes("stock_history"))
+    await stopping(188)
+    assert.equal(checks.length,0)
+    end(188)
+    start(189)
+    const renewed=await step(189,1,"现在重新查询股票最新股价。")
+    assert(renewed.entries.includes("stock_price"))
+    end(189)
+    fresh("latest-only")
+    start(190)
+    const latest=await step(190,1,"仅凭聊天记录，讲义和课件的最新笔记编号分别是什么？")
+    assert.equal(latest.recap.length,1)
+    assert.match(latest.recap[0].content[0].text,/已被更正/)
+    assert(!latest.entries.includes("siyuan_search"))
+    assert.equal((await step(190,2)).recap.length,0)
+    end(190)
+    start(191)
+    const compare=await step(191,1,"仅凭聊天记录，原来和最新的笔记编号分别是什么？")
+    assert.equal(compare.recap.length,0)
+    end(191)
+    start(192)
+    const update=await step(192,1,"请重新检索思源笔记，告诉我最新编号。")
+    assert.equal(update.recap.length,0)
+    assert(update.entries.includes("siyuan_search"))
+    end(192)
     fresh("native-confirm-then-expand")
     start(182)
     const realAck=await step(182,1,"我们下周有个分享会，代号晨光，预定南楼 302，星期五下午两点。请用一句话确认代号和地点。",async expand=>{
@@ -933,6 +1019,84 @@ async function verifyRoot(ptc) {
     })
     assert((await step(184,2)).entries.includes("mcp__mail__search"))
     end(184)
+    if(ptc && host!=="0.4.0-alpha.1") {
+      fresh("ptc-types")
+      const name="mcp__archive__query",prefix="context-router:ptc-type:"
+      const bind=(name,field)=>c.tools.register(defineTool({
+        name,description:"Query the fixture archive only.",parameters:{
+          [field]:{type:"string",enum:["two  spaces","escaped \"quote\""],required:true},
+          meta:{type:"object",additionalProperties:false,properties:{key:{type:"string"}}}
+        },output:{schema:{type:"string"},render:()=>[]},execute:async()=>assert.fail("fixture only")
+      }))
+      const active=async(n,text="调用 "+name)=>{
+        const offset=log.length
+        n+=200
+        start(n)
+        const result=await step(n,1,text)
+        const updates=log.slice(offset).filter(e=>e.type==="system/message").map(e=>e.data.message)
+        const changes=updates.flatMap(m=>m.source.sections.map(x=>x.name))
+        const {init,reduceRuntime}=require(path.join(bundle,"projection.js"))
+        const state=log.reduce(reduceRuntime,init())
+        assert.deepEqual(state.sdk?.map(x=>x.name).sort(),result.entries.slice().sort())
+        end(n)
+        return {...result,updates,changes}
+      }
+      const unbind=bind(name,"topic")
+      all.push(name)
+      const initial=await active(1)
+      assert(initial.changes.includes(prefix+name) && initial.entries.includes(name))
+      assert(!initial.sdkText.includes("context_router_expand"))
+      assert.deepEqual((await active(2)).changes,[])
+      const idle=await active(3,"你好")
+      assert(!idle.entries.includes(name))
+      const back=await active(4)
+      assert.deepEqual(back.changes,["tools:sdk"])
+      assert.equal(back.sdkText,initial.sdkText)
+      // A base-only change must reach both model and projection even when
+      // the list of extras is byte-for-byte identical.
+      all.push("glob")
+      const rollback=bind("glob","pattern")
+      const plus=await active(5)
+      assert(plus.entries.includes("glob") && plus.sdkText===back.sdkText)
+      assert.deepEqual(plus.changes,["context-router:ptc-guide"])
+      rollback()
+      all.pop()
+      const less=await active(6)
+      assert(!less.entries.includes("glob"))
+      assert.deepEqual(less.changes,["context-router:ptc-guide"])
+      unbind()
+      const restore=bind(name,"recordId")
+      const changed=await active(7)
+      assert(changed.updates.some(m=>m.content.some(x=>x.text.includes("recordId"))))
+      assert.deepEqual((await active(8)).changes,[])
+      const allow=scope.ctx.tools.restrict({deny:[name]})
+      all.pop()
+      assert(!(await active(9,"你好")).entries.includes(name))
+      allow()
+      all.push(name)
+      const after=await active(10)
+      assert(after.entries.includes(name))
+      agent.session.surface.systemNodes=[]
+      events("compaction/summary",{})
+      const rebuilt=await active(11)
+      assert(rebuilt.updates.some(m=>m.source.reset))
+      assert(rebuilt.changes.includes("tools:sdk") && rebuilt.changes.includes(prefix+name))
+      assert(rebuilt.changes.includes("context-router:ptc-guide"))
+      assert(!rebuilt.updates.some(m=>m.content.some(x=>x.text.includes("topic:"))))
+      const ambiguous=await active(12,"这件事情下一步怎么办？")
+      assert.equal(ambiguous.entries.length,all.length+2)
+      assert(ambiguous.entries.includes(name))
+      const explicit=await active(13,"列出全部工具")
+      assert.deepEqual(explicit.entries,ambiguous.entries)
+      assert(!explicit.sdkText.includes("keyof PtcBase"))
+      const narrowed=await active(14,"你好")
+      assert(!narrowed.entries.includes(name))
+      assert(narrowed.sdkText.includes("keyof PtcBase"))
+      fresh("ptc-other-session")
+      assert((await active(1)).changes.includes(prefix+name))
+      restore()
+      all.pop()
+    }
     fresh("companions")
     start(190)
     const greet=await step(190,1,intro)
@@ -1331,6 +1495,21 @@ async function verifyRoot(ptc) {
     const second=await cold("翻译成英文：春天来了。",4500)
     assert.equal(second.cal.samples,2)
     assert.equal(second.cal.confidence,"medium")
+    if(ptc && host!=="0.4.0-alpha.1") {
+      admit=true
+      await cold("全量，请只回复 OK。",5000)
+      const packed=await cold("翻译成英文：春天来了。",4500)
+      assert.equal(packed.cal?.samples,3)
+      // The median of two flat samples and one packed sample is the
+      // original rate, applied to the current (different) declaration cost.
+      assert.equal(packed.value,Math.round(500*packed.stats.estimatedSaved/cut.stats.estimatedSaved))
+      for(let i=0;i<2;i++) {
+        await cold("全量，请只回复 OK。",5000)
+        const latest=await cold("翻译成英文：春天来了。",4500)
+        assert.equal(latest.cal.samples,4+i)
+        if(i===1)assert.equal(latest.value,500)
+      }
+    }
   }
   await fiber.dispose();await scope.dispose();await c.fiber.dispose()
   return {mode:ptc?"ptc":"native",pinned:true,restored:true,duplicates:0,estimated:[a.stats.estimatedSaved,b.stats.estimatedSaved,expanded.stats.estimatedSaved]}

@@ -89,9 +89,41 @@ function signatureIndex(text) {
   }
   return indexItems(rows,"sdk")
 }
-export function sdkIndex(text) {
+// Only names from a complete, current guide may satisfy the base reference.
+// This is telemetry only. ToolStep and the host enforce actual availability.
+const baseUnion="Program-only SDK bindings:\n\n\x60\x60\x60ts\ntype ToolName=keyof PtcBase"
+export const usesBase=text=>typeof text==="string" && text.startsWith(baseUnion)
+export function sdkBase(guide) {
+  if(typeof guide!=="string" || !guide.startsWith("## Writing code for run_code\n") ||
+     !guide.endsWith("\n\x60\x60\x60"))return null
+  const names=[]
+  for(const type of ["PtcBase","PtcOut"]) {
+    const start="\ninterface "+type+"{\n"
+    const parts=guide.split(start)
+    if(parts.length!==2)return null
+    const end=parts[1].indexOf("\n}")
+    if(end<1)return null
+    const keys=[]
+    for(const line of parts[1].slice(0,end).split("\n")) {
+      const row=/^(?:\/\*\* .*? \*\/)?([a-zA-Z_$][\w$]*):.+;$/.exec(line)
+      if(!row || !id(row[1]))return null
+      keys.push(row[1])
+    }
+    if(type==="PtcBase")names.push(...keys)
+    else if(keys.length!==names.length || keys.some((k,i)=>k!==names[i]))return null
+  }
+  return names.length && new Set(names).size===names.length ? names : null
+}
+
+export function sdkIndex(text,base) {
   if (!text) return null
   try {
+    if(usesBase(text)) {
+      const union=/^Program-only SDK bindings:\n\n\x60\x60\x60ts\ntype ToolName=keyof PtcBase((?:\|"[\w$.-]+")*);(?: \/\/ Optional output format: only listed values\. Omit if unsure\.)?\n\x60\x60\x60$/.exec(text)
+      if(!union || !Array.isArray(base) || !base.length)return null
+      const names=base.concat(union[1].split("|").slice(1).map(key=>JSON.parse(key)))
+      return indexItems(names.map(name=>({name,chars:name.length+1})),"sdk")
+    }
     // Use the current manifest only. A missing or malformed map must not
     // silently reintroduce bindings from an earlier PTC step.
     const manifest=/^Program-only SDK bindings:\n\n```ts\n\/\/ Fixed bindings: ([\w$]+(?: [\w$]+)*)\n/.exec(text)

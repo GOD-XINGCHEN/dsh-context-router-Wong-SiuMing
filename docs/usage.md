@@ -16,9 +16,15 @@ Naming a single registered MCP binding keeps that binding and recognized lifecyc
 
 - 比如先查股价，再建模，接着说“把上上轮的结果整理成 Excel”。插件会从仍可见的用户消息中查找对应任务，加载行情和表格能力。它不会恢复已卸载的工具、重放调用或扩大权限。
 - 业务工具匹配后，如果配套指南和主技能的任务说明相同，目录会优先显示主技能。描述有差异、用户点名或通过补充工具请求的指南会保留。摘要相同不保证正文相同，需要时可用完整技能名补充。
-- 对可识别的 PTC 导出声明，某些可选格式参数只允许 JSON 或文本。插件会在参数旁提醒模型遵守可选值，原始参数校验保持不变。
+- 对可识别的 PTC 导出声明，某些可选格式参数只允许 JSON 或文本。插件会在当前声明中提醒模型遵守可选值，原始参数校验保持不变。
 
 The router uses visible user turns to resolve references such as “two turns ago”. It can defer a companion guide with the same task summary as its primary skill. Identical summaries can hide different instructions, so explicitly naming the guide restores it. PTC hints for supported optional format fields leave validation unchanged.
+
+## PTC 声明复用 · PTC declaration reuse
+
+v0.16.5 在能识别的 DSH 0.3 双表格式下，按内容合并相同的类型，固定说明和可选工具签名分别交给宿主管理。每一步都从当前注册表重新计算可用名称。上下文压缩后由宿主重建当前声明。权限变更和工具签名更新仍然生效。0.4.0-alpha.1 的逐项签名沿用原处理方式。切换版本后，旧校准样本仍可影响面板估算。实际输入与缓存量直接取自回执。
+
+For recognized DSH 0.3 input and output maps, v0.16.5 shares identical types and lets the host track instructions and optional signatures separately. It recomputes active names at each step and rebuilds current sections after compaction. Permission and signature changes still apply. The 0.4.0-alpha.1 signature format retains its existing handling. Older calibration samples can affect estimates after an upgrade. Actual input and cache counts come from usage receipts.
 
 ## 回顾和按需加载 · Recall and skill loading
 

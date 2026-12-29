@@ -119,7 +119,7 @@ function routingInstruction(q) {
 // before accepting a short closing instruction or a reference to past values.
 function localAnswer(q) {
   if(q.length>240) return false
-  let body=q.replace(/^(?:不用|无需|不必)再查[，,]\s*/,"")
+  let body=q.replace(/^(?:(?:不用|无需|不必)再查|不重新查)[，,]\s*/,"")
   // Restating a supplied event location is distinct from making a booking.
   // Only disambiguate a bare venue clause in a completed statement. Keep
   // requests to reserve, verify availability or consult a calendar open.
@@ -131,15 +131,22 @@ function localAnswer(q) {
   // and action checks below still apply to the entire request.
   const recap=/^(?:最后|根据前文|根据上文|基于前文|就以上内容|结合刚才的内容)[，,]?(?:请)?(?:给我|写|拟|整理成|帮我写|帮我整理)(?:一条|一段|一份|一则)?(?:交接信息|交接摘要|交接说明|总结|小结|回顾)[，,](?:包含|包括|列出|写明|涵盖)[^。！？；;]{1,100}[。！!]?$/u.test(body) &&
     !/发|转交|转达|交付|送|分享至|保存|导出|推给|递交|打开|下载|补充|新增|安排|最新|实时|另查|核实|验证|确认一下|通知|提醒|改成|并|然后|接着/.test(body)
-  if((!recap && !/(?:一句话|写一|拟一|仅用对话|只用对话|清单|合计|总共|一共|算一下|计算|还剩)/.test(body)) ||
-    /以后(?!提到)|今后(?!提到)|下次|往后|记住|记下|记忆|查|搜|联网|识别|扫码|预定|订票|订酒店|闹钟|签名|转账|打印|删除|推送|发出|转给|分享给|联系|提醒|拨打|帮我订|访问|帮我发|转发|群发|发布|发给|发到|寄给|通知大家|提交|上传|创建|更新(?!后)|修改|执行|安排|预订|下单|添加|同步|操作|检索|读取|获取|调用|使用|生成|制作|画|另存|再做|新建|顺便|另外|以及|并且|同时|工具|技能|插件|软件|接入|接口|全量|[$@_]|[a-z]{2,}|\.[a-z]/i.test(body) ||
+  const restate=/^[^？?！!;；\n]{8,180}[，,。](?:请|先|仅|只)?(?:复述|重述)(?:一下)?(?:代号|项目名|名称|标题|地点|时间|场地|地址|日期|主题|人数)(?:[、和与及](?:代号|项目名|名称|标题|地点|时间|场地|地址|日期|主题|人数)){0,4}[。！!]?$/u.test(body) &&
+    !/是否|可否|能否|预留|预约|订|帮我|替我|转达|登记|记入|通知|核实|核对|验证|检查|需要|安排|申请/.test(body)
+  // An explicitly supplied change can be quoted in a draft. Keep the
+  // freshness veto for anything that would need checking elsewhere.
+  if(/(?:地点|场地|地址)(?:已)?(?:改为|改到|变更为)[^，,。！？]{1,30}[，,。](?:请)?(?:写|拟)一句通知[，,]/u.test(body))
+    body=body.replace(/最新(?=地点|场地|地址)/gu,"")
+  if((!recap && !restate && !/(?:一句话|写一|拟一|仅用对话|只用对话|清单|合计|总共|一共|算一下|计算|还剩)/.test(body)) ||
+    /以后(?!提到)|今后(?!提到)|下次|往后|记住|记下|记忆|查|搜|联网|识别|扫码|预定|预约|预留|登记|转达|核实|核验|核对|订票|订酒店|闹钟|签名|转账|打印|删除|推送|发出|转给|分享给|联系|提醒|拨打|帮我订|访问|帮我发|转发|群发|发布|发给|发到|寄给|通知大家|提交|上传|创建|更新(?!后)|修改|执行|安排|预订|下单|添加|同步|操作|检索|读取|获取|调用|使用|生成|制作|画|另存|再做|新建|顺便|另外|以及|并且|同时|工具|技能|插件|软件|接入|接口|全量|[$@_]|[a-z]{2,}|\.[a-z]/i.test(body) ||
     externalSource.test(body.replace(/刚才|之前|上面|上述|上一轮/g,"")) || domainsOf(body).size) return false
-  if(recap) return true
+  if(recap || restate) return true
+  if(/^(?:按(?:刚才|上述|最终)(?:的)?(?:人数|数量)[，,]?)?每(?:位|人|个|组)[\p{Script=Han}]{0,4}[\d一二两三四五六七八九十]+\s*[\p{Script=Han}]{1,3}[，,]?(?:另备|另加|加上)\s*[\d一二两三四五六七八九十]+\s*[\p{Script=Han}]{1,3}[，,](?:一共|合计|总共)(?:要|需要)?(?:准备)?(?:几|多少)[\p{Script=Han}]{1,3}[。？?]?$/u.test(body)) return true
   if(/(?:不超过|最多|限)\s*\d+\s*字.{0,24}清单(?:[。！!，,]|$)/u.test(body)) return true
   if(/(?:仅用|只用)对话(?:里|中)的(?:信息|内容)[。！!]?$/u.test(body)) return true
   if(/(?:用|只要)一句话(?:确认|复述|概括|总结)[^，,。？！]{0,36}[。！!]?$/u.test(body) && body.length>24) return true
   // An audience in a writing prompt is not a delivery instruction.
-  if(/(?:写|拟)一[份条段封则](?:给(?:同事|同学|家长|老师|客户|朋友|团队|组员|大家|员工|成员)的)?(?:群)?(?:通知|文案|短句|邀请函)(?:[，,](?:带上|提到|写明|包括|注明|包含)[^，,。！？]{1,50})?[。！!]?$/u.test(body)) return true
+  if(/(?:写|拟)一[份条段封则句](?:给(?:同事|同学|家长|老师|客户|朋友|团队|组员|大家|员工|成员)的)?(?:群)?(?:通知|文案|短句|邀请函)(?:[，,](?:带上|提到|写明|包括|注明|包含)[^，,。！？]{1,50})?[。！!]?$/u.test(body)) return true
   return /(?:[这那](?:些|几|[一二两三四五六七八九十0-9]+)(?:笔|项|个|场|组|人|天|份|条|次|种|数)|以上|前面|上述|上面|刚才|之前|上一轮)/.test(body) &&
     /(?:合计|总共|一共|还剩).{0,10}(?:多少|几|多长)|(?:计算|算一下).{0,12}(?:差额|总和|涨幅|降幅|百分比|均值)/.test(body)
 }
@@ -179,10 +186,27 @@ function routeText(messages) {
   q=routingInstruction(q)
   // A history-only question does not need a fresh declaration for each
   // domain it mentions. Keep explicit operations and mixed requests open.
-  const recall=/^(?:请)?(?:只|仅)(?:根据|依据|按|用)(?:前文|上文|本次对话|对话(?:内容|记录)?|已有信息)(?:来)?(?:回答|回顾|复述|总结|计算|作答)?[，,：:\s]+(.{2,140})$/u.exec(q)?.[1]
+  let recall=/^(?:请)?(?:只|仅)(?:根据|依据|按|用)(?:前文|上文|本次对话|对话(?:内容|记录)?|已有信息)(?:来)?(?:回答|回顾|复述|总结|计算|作答)?[，,：:\s]+(.{2,140})$/u.exec(q)?.[1]
+  // In a single history-only question, "上次查到的最新价" describes a
+  // completed read. Strip just that qualifier in the classifier, so any
+  // additional action or request for fresh data still vetoes recall.
+  let latest=false
+  const historyAction=/预[订定]|预约|提醒|预留|转给|补充|联系|帮忙|核验|记录到|记住|推送|转发|分享|发到|发出|发至|校验|重算|存到|申请|寄出|打印|复制|粘贴|渲染|写一|外部|获取|使用|接入|对比|比较|同时|再去|设置|改为|改成|变更为|开通|交付|[a-z]{6,}/
+  const past=/^(?:请)?(?:只|仅)(?:从|凭|基于|根据|依据|按|用)(?:(?:当前|本次|这段|上面的|前面的)?(?:对话(?:历史|记录|内容)?|聊天记录)|前文|上文)(?:中|里)?(?:来)?(?:回答|回顾|作答)?[，,：: ]+([^。！？!?；;，,]{2,100}[。？?]?)$/u.exec(q)?.[1]
+  if(past && !historyAction.test(past)) {
+    const field=/最新(?:的)?(?:笔记|订单|项目|工单|会议|活动)?(?:编号|名称|代号|人数|时长|地点|地址|日期|时间)(?:分别)?(?:是|为|有|叫)?(?:什么|哪[个些]|多少|几[人个点位分])[？?。]?$/u
+    latest=field.test(past) && !/旧|最早|历史|原来|先前|以前|之前|原始|最初|曾经|首次|原因|变化|变动|变更|差异|差额|相差|经过|沿革|过程|版本|说明|解释|列出|包括|附上|标注|来源|分别列|及其|第一[版次]|和新|新旧/.test(past)
+    const plain=(latest?past.replace(field,s=>s.replace("最新","最终")):past).replace(/(?:之前|先前|刚才|上次|最后一次|当时|已经)(?:查询?|搜索?|检索)到的(?:最新)?/gu,"之前的")
+    if(plain!==past && !/检索|上网|再|重试/.test(plain))recall=plain
+  }
+  if(recall && /^(?:最早|首次|第一次|上次|最后一次)(?:交付|生成|导出)的文件(?:和(?:最早|首次|第一次|上次|最后一次)(?:交付|生成|导出)的文件)?(?:分别)?(?:叫什么|名是什么|叫什么名字)[？?。]?$/u.test(recall))
+    return {q,domain:"chat",contextual:true,independent:true}
+  if(recall && !historyAction.test(recall) && !/检索|上网|重试/.test(recall) &&
+     /^(?:按|根据)最新(?:的)?(?:时长|人数|数量)(?:合计|计算|算一下)[^。！？!?；;]{1,90}(?:几|多少)[\p{Script=Han}]{1,4}[？?。]?$/u.test(recall))
+    recall=recall.replace("最新","最终")
   if(recall && /[？?]|多少|什么|哪[个项些]|几[人点位张度分]|差额|相差|合计|分别是/.test(recall) &&
      !/查|搜|刷新|联网|外部|运行|计算器|文件|同步|下单|寄给|发给|发我|翻译|并|接着|再帮|转账|付款|通知|帮我|安排|添加|上传|启动|命令|脚本|更新|最新|实时|现在|核实|核对|确认一下|重做|再做|导出|另存|保存|发送|调用|访问|重新|打开|读取|制作|写入|删除|创建|修改|生成|下载|上传|编辑|执行|整理成|做成|转成|制表|绘制|画图|插件|工具|技能|全量|mcp__|[$@]|[;；]|然后|顺便|并且|另外|\b(?:use|fetch|search|call|read|run|export|create|open|send|check|refresh|update|write)\b/.test(recall))
-    return {q,domain:"chat",contextual:true,independent:true}
+    return {q,domain:"chat",contextual:true,independent:true,boundedRecap:latest?"latest":undefined}
   // An explicit recall request can mention many domains as past results.
   // Only close it when there is no request for a fresh or external action.
   if(/(?:只|仅|直接)(?:根据|依据|按|用)(?:前文|上文|对话(?:内容|记录)?)回答[。！.!]?$/u.test(q) &&

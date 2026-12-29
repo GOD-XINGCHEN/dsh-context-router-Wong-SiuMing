@@ -191,3 +191,27 @@ test("malformed directory state can be replaced by a fresh valid header",()=>{
   const state=replay(bad,start(),user("请读取 README.md 中的代码"),good,context("p","m",8192),reply("p","m"),call("read"),end)
   assert.equal(state.fault,false);assert.equal(view(state).coverage,"1/1")
 })
+
+test("PTC base updates change only current names and never refill from a missing guide",()=>{
+  const base=name=>"## Writing code for run_code\n\n\x60\x60\x60ts\ninterface PtcBase{\n"+name+":{};\n}\ninterface PtcOut{\n"+name+":string;\n}\n\x60\x60\x60"
+  const guide="context-router:ptc-guide"
+  const text="Program-only SDK bindings:\n\n\x60\x60\x60ts\ntype ToolName=keyof PtcBase|\"mail-search\";\n\x60\x60\x60"
+  const update=(parts,reset=false)=>event("system/message",{message:{role:"system",source:{kind:"system-prompt",reset,
+    sections:parts.map(([name,s],contentIndex)=>({name,contentIndex,state:s===null?"retired":"active"}))},
+    content:parts.map(([,text])=>({type:"text",text}))}})
+  const first=update([[guide,base("skill")],["tools:sdk",text]])
+  const names=(...events)=>replay(first,...events).sdk?.map(x=>x.name)
+  assert.deepEqual(names(),["skill","mail-search"])
+  assert.deepEqual(names(update([[guide,base("read")]])),["read","mail-search"])
+  assert.deepEqual(names(sdk(text.replace('|"mail-search"',''))),["skill"])
+  assert.equal(names(update([[guide,null]])),undefined)
+  assert.equal(names(update([["tools:sdk",text]],true)),undefined)
+  assert.equal(names(update([[guide,base("read").replace("read:string","other:string")]])),undefined)
+  assert.equal(sdkIndex(text),null)
+  assert.equal(sdkIndex(text,"skill"),null)
+  assert.equal(sdkIndex(text,["mail-search"]),null)
+  assert.deepEqual(names(update([[guide,base("skill")],["tools:sdk",text]],true)),["skill","mail-search"])
+  for(const bad of [text.slice(0,-1),text.replace("mail-search","skill"),text.replace("mail-search",'x"|"x'),
+    text.replace("PtcBase","PtcOther"),text.replace("mail-search","a b"),text+" unrelated"])assert.equal(names(sdk(bad)),undefined)
+  assert.equal(JSON.stringify(replay(first)).includes("interface PtcBase"),false)
+})
